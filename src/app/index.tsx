@@ -9,45 +9,64 @@ import {
   Text,
   View,
 } from "react-native";
+import AsyncStorage from "@react-native-async-storage/async-storage";
+import { useAuth } from "@/context/AuthContext";
 
 export default function SplashScreen() {
   const fadeAnim = useRef(new Animated.Value(0)).current;
   const slideAnim = useRef(new Animated.Value(40)).current;
   const badgeAnim = useRef(new Animated.Value(0)).current;
   const scaleAnim = useRef(new Animated.Value(0.7)).current;
-    
+
+  const { user, loading } = useAuth();
+
+  // Run animations only once
+  useEffect(() => {
+    Animated.sequence([
+      Animated.parallel([
+        Animated.timing(fadeAnim, {
+          toValue: 1,
+          duration: 900,
+          useNativeDriver: true,
+        }),
+        Animated.timing(slideAnim, {
+          toValue: 0,
+          duration: 900,
+          useNativeDriver: true,
+        }),
+        Animated.spring(scaleAnim, {
+          toValue: 1,
+          friction: 5,
+          tension: 80,
+          useNativeDriver: true,
+        }),
+      ]),
+      Animated.timing(badgeAnim, {
+        toValue: 1,
+        duration: 600,
+        useNativeDriver: true,
+      }),
+    ]).start();
+  }, []);
+
+// In your splash screen useEffect
 useEffect(() => {
-  Animated.sequence([
-    Animated.parallel([
-      Animated.timing(fadeAnim, {
-        toValue: 1,
-        duration: 900,
-        useNativeDriver: true,
-      }),
-      Animated.timing(slideAnim, {
-        toValue: 0,
-        duration: 900,
-        useNativeDriver: true,
-      }),
-      Animated.spring(scaleAnim, {
-        toValue: 1,
-        friction: 5,
-        tension: 80,
-        useNativeDriver: true,
-      }),
-    ]),
-    Animated.timing(badgeAnim, {
-      toValue: 1,
-      duration: 600,
-      useNativeDriver: true,
-    }),
-  ]).start();
+  const navigate = async () => {
+    const onboardingCompleted =
+      await AsyncStorage.getItem("onboardingCompleted");
 
-  const timer = setTimeout(() => {
-    router.replace("./screens/onboarding");
-  }, 3200);
+    setTimeout(() => {
+      if (user) {
+        router.replace("/(tabs)/chat");
+      } else if (onboardingCompleted === "true") {
+        router.replace("/(auth)/login");
+      } else {
+        router.replace("/screens/onboarding");
+      }
+    }, 3000);
+  };
 
-  return () => clearTimeout(timer);
+  navigate();
 }, []);
 
   return (

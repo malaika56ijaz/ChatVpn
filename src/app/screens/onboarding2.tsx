@@ -32,6 +32,9 @@ const colors = {
 
 const { width } = Dimensions.get('window');
 const CARD_SIZE = Math.min(width * 0.86, 400);
+const handleSkip = () => router.push('/(auth)/login');
+  const handleBack = () => router.back();
+  const handleNext = () => router.push('/screens/onboarding3');
 
 export default function VoiceVideoScreen() {
   const pulseAnim = useRef(new Animated.Value(0.9)).current;
@@ -62,10 +65,6 @@ export default function VoiceVideoScreen() {
       <StatusBar barStyle="dark-content" backgroundColor={colors.background} />
 
       <View style={styles.header}>
-        <View style={styles.headerLeft}>
-          <MaterialIcons name="lock" size={22} color={colors.primary} />
-          <Text style={styles.headerTitle}>ChatVPN</Text>
-        </View>
         <TouchableOpacity onPress={handleSkip} activeOpacity={0.7} hitSlop={10}>
           <Text style={styles.skipText}>Skip</Text>
         </TouchableOpacity>
@@ -114,27 +113,25 @@ export default function VoiceVideoScreen() {
           <View style={styles.dot} />
         </View>
 
-        <Animated.View style={{ width: '100%', transform: [{ scale: pressAnim }] }}>
-          <TouchableOpacity
-            style={styles.nextButton}
-            activeOpacity={0.9}
-            onPressIn={handlePressIn}
-            onPressOut={handlePressOut}
-            onPress={handleNext}
-          >
-            <LinearGradient
-              colors={[colors.primaryContainer, colors.primaryDark]}
-              start={{ x: 0, y: 0 }}
-              end={{ x: 1, y: 0 }}
-              style={styles.nextGradient}
-            >
-              <Text style={styles.nextText}>Next</Text>
-              <MaterialIcons name="arrow-forward" size={20} color={colors.onPrimaryContainer} />
-            </LinearGradient>
-          </TouchableOpacity>
-        </Animated.View>
-
-        <Text style={styles.stepText}>Step 3 of 4</Text>
+        <View style={styles.actionsRow}>
+                  <TouchableOpacity onPress={handleBack} activeOpacity={0.7} style={styles.backButton} hitSlop={10}>
+                    <MaterialIcons name="chevron-left" size={20} color={colors.onSurface} />
+                    <Text style={styles.backText}>Back</Text>
+                  </TouchableOpacity>
+        
+                  <Animated.View style={{ transform: [{ scale: pressAnim }] }}>
+                    <TouchableOpacity
+                      style={styles.nextButton}
+                      activeOpacity={0.9}
+                      onPressIn={handlePressIn}
+                      onPressOut={handlePressOut}
+                      onPress={handleNext}
+                    >
+                      <Text style={styles.nextText}>Next</Text>
+                      <MaterialIcons name="arrow-forward" size={20} color={colors.onPrimaryContainer} />
+                    </TouchableOpacity>
+                  </Animated.View>
+                </View>
       </View>
     </SafeAreaView>
   );
@@ -143,17 +140,15 @@ export default function VoiceVideoScreen() {
 const styles = StyleSheet.create({
   safeArea: { flex: 1, backgroundColor: colors.background },
   header: {
-    height: 64,
-    paddingHorizontal: 16,
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'space-between',
-    borderBottomWidth: 1,
-    borderBottomColor: 'rgba(190,200,203,0.3)',
-  },
-  headerLeft: { flexDirection: 'row', alignItems: 'center', gap: 8 },
-  headerTitle: { fontSize: 18, fontWeight: '800', color: colors.primary, marginLeft: 8 },
-  skipText: { fontSize: 14, fontWeight: '600', color: colors.onSurface, paddingVertical: 8, paddingHorizontal: 12 },
+  height: 64,
+  paddingHorizontal: 16,
+  flexDirection: "row",
+  alignItems: "center",
+  justifyContent: "flex-end",
+  paddingTop:30,
+},
+  headerTitle: { fontSize: 18, fontWeight: '800', color: colors.primary, marginLeft: 20 },
+  skipText: { fontSize: 17, fontWeight: '600', color: colors.onSurface, paddingVertical: 8, paddingHorizontal: 12 },
   main: { flex: 1, alignItems: 'center', justifyContent: 'center', paddingHorizontal: 16 },
   cardWrapper: {
     width: CARD_SIZE,
@@ -200,16 +195,6 @@ const styles = StyleSheet.create({
   dotsRow: { flexDirection: 'row', alignItems: 'center', gap: 8 },
   dot: { width: 8, height: 8, borderRadius: 4, backgroundColor: 'rgba(190,200,203,0.5)' },
   dotActive: { width: 24, backgroundColor: colors.primary },
-  nextButton: {
-    width: '100%',
-    borderRadius: 28,
-    overflow: 'hidden',
-    shadowColor: 'rgba(0,95,110,0.4)',
-    shadowOffset: { width: 0, height: 8 },
-    shadowOpacity: 0.25,
-    shadowRadius: 12,
-    elevation: 5,
-  },
   nextGradient: { height: 56, flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 8 },
   nextText: { fontSize: 18, fontWeight: '700', color: colors.onPrimaryContainer, marginRight: 4 },
   stepText: { fontSize: 13, fontWeight: '600', color: colors.onSurfaceVariant },
@@ -218,4 +203,23 @@ const styles = StyleSheet.create({
   height: 280,
   marginBottom: 20,
 },
+actionsRow: { width: '100%', flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' },
+  backButton: { flexDirection: 'row', alignItems: 'center', paddingVertical: 12, paddingHorizontal: 8 },
+  backText: { fontSize: 16, fontWeight: '600', color: colors.onSurface, marginLeft: 2 },
+  nextButton: {
+    height: 56,
+    minWidth: 160,
+    paddingHorizontal: 28,
+    backgroundColor: colors.primaryContainer,
+    borderRadius: 28,
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 8,
+    shadowColor: 'rgba(0,95,110,0.4)',
+    shadowOffset: { width: 0, height: 8 },
+    shadowOpacity: 0.25,
+    shadowRadius: 12,
+    elevation: 5,
+  },
 });

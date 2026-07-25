@@ -6,7 +6,7 @@ export default function TabsLayout() {
     <Tabs
       screenOptions={{
         headerShown: false,
-        tabBarActiveTintColor: "#007A8C",
+        tabBarActiveTintColor: "#0D7377",
         tabBarInactiveTintColor: "#8A8A8A",
         tabBarStyle: {
           height: 70,
@@ -14,29 +14,21 @@ export default function TabsLayout() {
           paddingTop: 10,
           borderTopWidth: 0,
           elevation: 10,
+          backgroundColor: "#FFFFFF",
+        },
+        tabBarLabelStyle: {
+          fontSize: 11,
+          fontWeight: "600",
         },
       }}
     >
-      <Tabs.Screen
-        name="home"
-        options={{
-          title: "Home",
-          tabBarIcon: ({ color, size }) => (
-            <Ionicons name="home" size={size} color={color} />
-          ),
-        }}
-      />
 
       <Tabs.Screen
-        name="chats"
+        name="chat"
         options={{
-          title: "Chats",
+          title: "Chat",
           tabBarIcon: ({ color, size }) => (
-            <Ionicons
-              name="chatbubble-outline"
-              size={size}
-              color={color}
-            />
+            <Ionicons name="chatbubbles-outline" size={size} color={color} />
           ),
         }}
       />
@@ -46,21 +38,17 @@ export default function TabsLayout() {
         options={{
           title: "VPN",
           tabBarIcon: ({ color, size }) => (
-            <Ionicons
-              name="shield-checkmark"
-              size={size}
-              color={color}
-            />
+            <Ionicons name="shield-checkmark-outline" size={size} color={color} />
           ),
         }}
       />
 
       <Tabs.Screen
-        name="calls"
+        name="callHistory"
         options={{
-          title: "Calls",
+          title: "callHistory",
           tabBarIcon: ({ color, size }) => (
-            <Ionicons name="call" size={size} color={color} />
+            <Ionicons name="call-outline" size={size} color={color} />
           ),
         }}
       />
@@ -70,7 +58,7 @@ export default function TabsLayout() {
         options={{
           title: "Profile",
           tabBarIcon: ({ color, size }) => (
-            <Ionicons name="person" size={size} color={color} />
+            <Ionicons name="person-outline" size={size} color={color} />
           ),
         }}
       />

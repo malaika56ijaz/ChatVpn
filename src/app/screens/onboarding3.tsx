@@ -13,6 +13,7 @@ import {
 import { MaterialIcons } from '@expo/vector-icons';
 import { LinearGradient } from 'expo-linear-gradient';
 import { router } from 'expo-router';
+import AsyncStorage from "@react-native-async-storage/async-storage";
 
 const colors = {
   primary: '#005f6e',
@@ -54,20 +55,36 @@ export default function GetStartedScreen() {
   const pressOut = (anim: Animated.Value) =>
     Animated.spring(anim, { toValue: 1, friction: 4, useNativeDriver: true }).start();
 
+  
+
   // Navigation
-  const handleSkip = () => router.push('/(auth)/login');
-  const handleSignUp = () => router.push('/(auth)/signup');
-  const handleLogin = () => router.push('/(auth)/login');
+const completeOnboarding = async () => {
+  await AsyncStorage.setItem(
+    "onboardingCompleted",
+    "true"
+  );
+};
+
+const handleSkip = async () => {
+  await completeOnboarding();
+  router.replace("/(auth)/login");
+};
+
+const handleSignUp = async () => {
+  await completeOnboarding();
+  router.replace("/(auth)/signup");
+};
+
+const handleLogin = async () => {
+  await completeOnboarding();
+  router.replace("/(auth)/login");
+};
 
   return (
     <SafeAreaView style={styles.safeArea}>
       <StatusBar barStyle="dark-content" backgroundColor={colors.background} />
 
       <View style={styles.header}>
-        <View style={styles.headerLeft}>
-          <MaterialIcons name="lock" size={22} color={colors.primary} />
-          <Text style={styles.headerTitle}>ChatVPN</Text>
-        </View>
         <TouchableOpacity onPress={handleSkip} activeOpacity={0.7} hitSlop={10}>
           <Text style={styles.skipText}>Skip</Text>
         </TouchableOpacity>
@@ -87,12 +104,6 @@ export default function GetStartedScreen() {
                   },
                 ]}
               />
-              <Text style={styles.innerCardText}>Ready to{'\n'}Get Started?</Text>
-            </View>
-
-            <View style={styles.brandRow}>
-              <MaterialIcons name="autorenew" size={14} color={colors.onSurfaceVariant} />
-              <Text style={styles.brandText}>ChatVPN</Text>
             </View>
           </LinearGradient>
         </View>
@@ -118,13 +129,6 @@ export default function GetStartedScreen() {
             </View>
             <Text style={styles.chipText}>Ultra Fast</Text>
           </View>
-        </View>
-
-        <View style={styles.dotsRow}>
-          <View style={styles.dot} />
-          <View style={styles.dot} />
-          <View style={styles.dot} />
-          <View style={[styles.dot, styles.dotActive]} />
         </View>
       </View>
 
@@ -165,18 +169,16 @@ export default function GetStartedScreen() {
 
 const styles = StyleSheet.create({
   safeArea: { flex: 1, backgroundColor: colors.background },
-  header: {
-    height: 64,
-    paddingHorizontal: 16,
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'space-between',
-    borderBottomWidth: 1,
-    borderBottomColor: 'rgba(190,200,203,0.3)',
-  },
-  headerLeft: { flexDirection: 'row', alignItems: 'center', gap: 8 },
-  headerTitle: { fontSize: 18, fontWeight: '800', color: colors.primary, marginLeft: 8 },
-  skipText: { fontSize: 14, fontWeight: '600', color: colors.onSurface, paddingVertical: 8, paddingHorizontal: 12 },
+ header: {
+  height: 64,
+  paddingHorizontal: 16,
+  flexDirection: "row",
+  alignItems: "center",
+  justifyContent: "flex-end",
+  paddingTop:30,
+  marginBottom:20,
+},
+  skipText: { fontSize: 17, fontWeight: '600', color: colors.onSurface, paddingVertical: 8, paddingHorizontal: 12 },
   main: { flex: 1, alignItems: 'center', paddingHorizontal: 16, paddingTop: 20 },
   cardWrapper: {
     width: CARD_SIZE,
@@ -226,12 +228,12 @@ const styles = StyleSheet.create({
   dotActive: { width: 24, backgroundColor: colors.primary },
   footer: {
     paddingHorizontal: 16,
-    paddingTop: 20,
+    paddingTop: 40,
     paddingBottom: 24,
-    borderTopWidth: 1,
-    borderTopColor: 'rgba(190,200,203,0.3)',
     alignItems: 'center',
     gap: 12,
+    marginBottom: 70,
+
   },
   signUpButton: {
     width: '100%',

@@ -60,10 +60,6 @@ export default function VpnProtectionScreen() {
       <StatusBar barStyle="dark-content" backgroundColor={colors.background} />
 
       <View style={styles.header}>
-        <View style={styles.headerLeft}>
-          <MaterialIcons name="lock" size={22} color={colors.primary} />
-          <Text style={styles.headerTitle}>ChatVPN</Text>
-        </View>
         <TouchableOpacity onPress={handleSkip} activeOpacity={0.7} hitSlop={10}>
           <Text style={styles.skipText}>Skip</Text>
         </TouchableOpacity>
@@ -139,17 +135,14 @@ export default function VpnProtectionScreen() {
 const styles = StyleSheet.create({
   safeArea: { flex: 1, backgroundColor: colors.background },
   header: {
-    height: 64,
-    paddingHorizontal: 16,
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'space-between',
-    borderBottomWidth: 1,
-    borderBottomColor: 'rgba(190,200,203,0.3)',
-  },
-  headerLeft: { flexDirection: 'row', alignItems: 'center', gap: 8 },
-  headerTitle: { fontSize: 18, fontWeight: '800', color: colors.primary, marginLeft: 8 },
-  skipText: { fontSize: 14, fontWeight: '600', color: colors.onSurface, paddingVertical: 8, paddingHorizontal: 12 },
+  height: 64,
+  paddingHorizontal: 16,
+  flexDirection: "row",
+  alignItems: "center",
+  justifyContent: "flex-end",
+  paddingTop:30,
+},
+  skipText: { fontSize: 17, fontWeight: '600', color: colors.onSurface, paddingVertical: 8, paddingHorizontal: 12 },
   main: { flex: 1, alignItems: 'center', justifyContent: 'center', paddingHorizontal: 16 },
   cardWrapper: {
     width: CARD_SIZE,

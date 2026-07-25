@@ -12,6 +12,7 @@ import {
 } from 'react-native';
 import { MaterialIcons } from '@expo/vector-icons';
 import { router } from "expo-router";
+import AsyncStorage from "@react-native-async-storage/async-storage";
 
 // ---------------------------------------------
 // Design tokens (ported from the Tailwind config
@@ -32,6 +33,15 @@ const colors = {
 
 const { width } = Dimensions.get('window');
 const ILLUSTRATION_SIZE = Math.min(width * 0.8, 360);
+
+const handleSkip = async () => {
+  await AsyncStorage.setItem(
+    "onboardingCompleted",
+    "true"
+  );
+
+  router.replace("/(auth)/login");
+};
 
 export default function OnboardingScreen() {  // Floating animation for the illustration (mirrors the CSS `animate-float`)
   const floatAnim = useRef(new Animated.Value(0)).current;
@@ -76,21 +86,11 @@ export default function OnboardingScreen() {  // Floating animation for the illu
   return (
     <SafeAreaView style={styles.safeArea}>
       <StatusBar barStyle="dark-content" backgroundColor={colors.surface} />
-
-      {/* ---------------- Header ---------------- */}
       <View style={styles.header}>
-        <View style={styles.headerLeft}>
-          <MaterialIcons name="lock" size={22} color={colors.primary} />
-          <Text style={styles.headerTitle}>ChatVPN</Text>
-        </View>
-        <TouchableOpacity
-        activeOpacity={0.7}
-        hitSlop={10}
-        onPress={() => router.replace("/(auth)/login")}
-      >
-        <Text style={styles.skipText}>Skip</Text>
-      </TouchableOpacity>
-      </View>
+              <TouchableOpacity onPress={handleSkip} activeOpacity={0.7} hitSlop={10}>
+                <Text style={styles.skipText}>Skip</Text>
+              </TouchableOpacity>
+            </View>
 
       {/* ---------------- Main content ---------------- */}
       <View style={styles.main}>
@@ -149,7 +149,7 @@ export default function OnboardingScreen() {  // Floating animation for the illu
               activeOpacity={0.9}
               onPressIn={handlePressIn}
               onPressOut={handlePressOut}
-              onPress={() => router.push("/screens/onboarding2")}
+              onPress={() => router.push("/screens/onboarding1")}
             >
               <Text style={styles.continueText}>Continue</Text>
 
@@ -173,28 +173,15 @@ const styles = StyleSheet.create({
 
   // Header
   header: {
-    height: 64,
-    paddingHorizontal: 16,
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'space-between',
-    borderBottomWidth: 1,
-    borderBottomColor: 'rgba(190,200,203,0.3)',
-    backgroundColor: 'rgba(248,249,255,0.9)',
-  },
-  headerLeft: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 8,
-  },
-  headerTitle: {
-    fontSize: 18,
-    fontWeight: '800',
-    color: colors.primary,
-    marginLeft: 8,
-  },
+  height: 64,
+  paddingHorizontal: 16,
+  flexDirection: "row",
+  alignItems: "center",
+  justifyContent: "flex-end",
+  paddingTop:30,
+},
   skipText: {
-    fontSize: 12,
+    fontSize: 16,
     fontWeight: '600',
     letterSpacing: 0.5,
     color: colors.onSurfaceVariant,

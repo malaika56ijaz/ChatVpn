@@ -23,6 +23,7 @@
     },
     "plugins": [
       "expo-router",
+      "@react-native-google-signin/google-signin",
       [
         "expo-splash-screen",
         {
@@ -32,18 +33,28 @@
             "imageWidth": 76
           }
         }
+      ],
+      "expo-web-browser",
+      "expo-build-properties",
+      [
+        "expo-image-picker",
+        {
+          "photosPermission": "Allow ChatVpn to access your photos to set a profile picture.",
+          "cameraPermission": "Allow ChatVpn to access your camera to take a profile photo.",
+          "microphonePermission": "Allow ChatVpn to access your microphone for voice messages."
+        }
       ]
     ],
     "experiments": {
       "typedRoutes": true,
       "reactCompiler": true
     },
+    "owner": "mala_56",
     "extra": {
       "router": {},
       "eas": {
-        "projectId": "59a1ea97-b225-461c-973e-00be4d7bd28d"
+        "projectId": "ac7a7185-1535-42dd-937e-57331aa0736d"
       }
-    },
-    "owner": "ijaz_56"
+    }
   }
 }
