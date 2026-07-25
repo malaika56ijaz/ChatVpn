@@ -12,7 +12,7 @@
   },
   "dependencies": {
     "@expo/vector-icons": "^15.0.2",
-    "@react-native-async-storage/async-storage": "^1.24.0",
+    "@react-native-async-storage/async-storage": "2.2.0",
     "@react-native-google-signin/google-signin": "^16.1.2",
     "@react-navigation/bottom-tabs": "^7.18.8",
     "@react-navigation/elements": "^2.9.10",
@@ -39,7 +39,7 @@
     "expo-symbols": "~55.0.9",
     "expo-system-ui": "~55.0.19",
     "expo-web-browser": "~55.0.18",
-    "firebase": "^11.10.0",
+    "firebase": "^10.14.1",
     "react": "19.2.0",
     "react-dom": "19.2.0",
     "react-native": "0.83.6",
