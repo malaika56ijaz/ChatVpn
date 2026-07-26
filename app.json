@@ -16,8 +16,6 @@
       },
       "predictiveBackGestureEnabled": false,
       "package": "com.ijaz_56.ChatVpn",
-
-      // ✅ ADD — internet permissions for Firestore
       "permissions": [
         "INTERNET",
         "ACCESS_NETWORK_STATE",
@@ -42,20 +40,17 @@
         }
       ],
       "expo-web-browser",
-
-      // ✅ FIXED — expo-build-properties must have config object
       [
-        "expo-build-properties",
-        {
-          "android": {
-            "usesCleartextTraffic": true,
-            "minSdkVersion": 23,
-            "compileSdkVersion": 35,
-            "targetSdkVersion": 35
-          }
-        }
-      ],
-
+  "expo-build-properties",
+  {
+    "android": {
+      "usesCleartextTraffic": true,
+      "minSdkVersion": 24,
+      "compileSdkVersion": 36,
+      "targetSdkVersion": 36
+    }
+  }
+],
       [
         "expo-image-picker",
         {
