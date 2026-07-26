@@ -23,6 +23,7 @@ export const AuthProvider = ({ children }: { children: React.ReactNode }) => {
   useEffect(() => {
     // ✅ Only ONE listener — removed the duplicate useEffect
     const unsubscribe = onAuthStateChanged(auth, (u) => {
+      console.log("[AuthContext] auth object:", auth);
       console.log('[AuthContext] Auth state changed:', u?.uid ?? 'null');
       setUser(u);
       setLoading(false);

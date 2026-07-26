@@ -1,3 +1,4 @@
+// src/app/(tabs)/_layout.tsx
 import { Tabs } from "expo-router";
 import { Ionicons } from "@expo/vector-icons";
 
@@ -22,13 +23,23 @@ export default function TabsLayout() {
         },
       }}
     >
-
+      {/* ✅ name must exactly match filename without .tsx */}
       <Tabs.Screen
         name="chat"
         options={{
-          title: "Chat",
+          title: "Chats",
           tabBarIcon: ({ color, size }) => (
             <Ionicons name="chatbubbles-outline" size={size} color={color} />
+          ),
+        }}
+      />
+
+      <Tabs.Screen
+        name="callHistory"
+        options={{
+          title: "Calls",
+          tabBarIcon: ({ color, size }) => (
+            <Ionicons name="call-outline" size={size} color={color} />
           ),
         }}
       />
@@ -39,16 +50,6 @@ export default function TabsLayout() {
           title: "VPN",
           tabBarIcon: ({ color, size }) => (
             <Ionicons name="shield-checkmark-outline" size={size} color={color} />
-          ),
-        }}
-      />
-
-      <Tabs.Screen
-        name="callHistory"
-        options={{
-          title: "callHistory",
-          tabBarIcon: ({ color, size }) => (
-            <Ionicons name="call-outline" size={size} color={color} />
           ),
         }}
       />

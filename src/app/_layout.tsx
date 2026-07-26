@@ -1,43 +1,48 @@
-import { useEffect } from "react";
-import { Stack, useRouter, useSegments } from "expo-router";
-import { AuthProvider, useAuth } from "@/context/AuthContext";
-import SplashScreen from "./index";
+// app/_layout.tsx
+import "@/config/firebase"; // ✅ first import
 
-// Any route segment considered "public" (accessible while logged out)
-const PUBLIC_SEGMENTS = ["login", "signup", "onboarding"];
+import { AuthProvider, useAuth } from "@/context/AuthContext";
+import { Stack, useRouter, useSegments } from "expo-router";
+import { useEffect } from "react";
+import { ActivityIndicator, View } from "react-native";
+
+const PUBLIC_SEGMENTS = ["(auth)", "onboarding", "index"];
 
 function RootNavigator() {
   const { user, loading } = useAuth();
-  const segments = useSegments(); // e.g. ["chats"] or ["login"]
-  const router = useRouter();
+  const segments = useSegments();
+  const router   = useRouter();
 
   useEffect(() => {
-    if (loading) return; // wait for Firebase to finish restoring session
+    if (loading) return;
 
     const currentSegment = segments[0] ?? "";
-    const inPublicRoute = PUBLIC_SEGMENTS.includes(currentSegment);
+    const inPublicRoute  = PUBLIC_SEGMENTS.includes(currentSegment);
+
+    console.log("[Nav] segment:", currentSegment, "user:", user?.uid ?? "null");
 
     if (!user && !inPublicRoute) {
-      // Logged out, but sitting on a protected route → send to login
-      router.replace("/login");
+      router.replace("/(auth)/login");
     } else if (user && inPublicRoute) {
-      // Logged in, but sitting on login/signup → send to chats
-      router.replace("/(tabs)/chat");
+      router.replace("/(tabs)/chat"); // ✅ fixed from /(tabs)/chat
     }
   }, [user, loading, segments]);
 
-  // Wait until Firebase finishes restoring the session
   if (loading) {
-    return <SplashScreen />;
+    return (
+      <View style={{
+        flex: 1,
+        justifyContent: "center",
+        alignItems: "center",
+        backgroundColor: "#F8F9FF",
+      }}>
+        <ActivityIndicator size="large" color="#0D7377" />
+      </View>
+    );
   }
 
   return (
-    <Stack
-      screenOptions={{
-        headerShown: false,
-        animation: "fade",
-      }}
-    />
+    <Stack screenOptions={{ headerShown: false, animation: "fade" }} />
   );
 }
 
