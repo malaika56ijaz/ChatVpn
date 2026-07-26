@@ -15,7 +15,14 @@
         "monochromeImage": "./assets/images/android-icon-monochrome.png"
       },
       "predictiveBackGestureEnabled": false,
-      "package": "com.ijaz_56.ChatVpn"
+      "package": "com.ijaz_56.ChatVpn",
+
+      // ✅ ADD — internet permissions for Firestore
+      "permissions": [
+        "INTERNET",
+        "ACCESS_NETWORK_STATE",
+        "ACCESS_WIFI_STATE"
+      ]
     },
     "web": {
       "output": "static",
@@ -35,7 +42,20 @@
         }
       ],
       "expo-web-browser",
-      "expo-build-properties",
+
+      // ✅ FIXED — expo-build-properties must have config object
+      [
+        "expo-build-properties",
+        {
+          "android": {
+            "usesCleartextTraffic": true,
+            "minSdkVersion": 23,
+            "compileSdkVersion": 35,
+            "targetSdkVersion": 35
+          }
+        }
+      ],
+
       [
         "expo-image-picker",
         {
