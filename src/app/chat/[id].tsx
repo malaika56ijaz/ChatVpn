@@ -12,9 +12,29 @@ import {
   KeyboardAvoidingView,
   Platform,
   Alert,
+  ActivityIndicator,
 } from 'react-native';
 import { MaterialIcons } from '@expo/vector-icons';
 import { router, useLocalSearchParams } from 'expo-router';
+import {
+  doc,
+  getDoc,
+  onSnapshot,
+  collection,
+  addDoc,
+  query,
+  orderBy,
+  serverTimestamp,
+  updateDoc,
+  writeBatch,
+  Timestamp,
+} from 'firebase/firestore';
+import { ref, uploadBytes, getDownloadURL } from 'firebase/storage';
+import { Audio } from '../../utils/audioUtils';
+
+import { db, auth, storage } from '../../config/firebase';
+import { sendPushNotification } from '../../service/pushNotificationService';
+import AudioRecorder from '../../components/AudioRecorder';
 
 // ---------------------------------------------
 // Design tokens (kept consistent with the rest of the app)
@@ -40,112 +60,430 @@ const colors = {
 };
 
 // ---------------------------------------------
-// Mock contact directory — replace with your real data source.
-// Keyed by the same `id` used when navigating from the chats list.
+// Types
 // ---------------------------------------------
-const CONTACTS: Record<string, { name: string; avatar: string; online: boolean }> = {
-  sarah: { name: 'Sarah Chen', avatar: 'https://i.pravatar.cc/150?img=47', online: true },
-  marcus: { name: 'Marcus Thorne', avatar: 'https://i.pravatar.cc/150?img=68', online: true },
-  elena: { name: 'Elena Rodriguez', avatar: 'https://i.pravatar.cc/150?img=32', online: false },
-  alex: { name: 'Alex Rivera', avatar: 'https://i.pravatar.cc/150?img=25', online: true },
-};
-
 type Message = {
   id: string;
   type: 'text' | 'image' | 'voice';
   fromMe: boolean;
+  senderId: string;
   text?: string;
   imageUri?: string;
+  audioUrl?: string;
   fileName?: string;
   durationLabel?: string;
   time: string;
   read?: boolean;
+  createdAt?: Timestamp | null;
 };
 
-const INITIAL_MESSAGES: Message[] = [
-  {
-    id: 'm1',
-    type: 'text',
-    fromMe: false,
-    text: "The encrypted bridge is now active. I've sent the keys for the Tokyo tunnel.",
-    time: '10:42 AM',
-  },
-  {
-    id: 'm2',
-    type: 'image',
-    fromMe: false,
-    imageUri:
-      'https://images.unsplash.com/photo-1558494949-ef010cbdcc31?w=600&q=80',
-    fileName: 'Tokyo_Tunnel_v4.png',
-    time: '10:42 AM',
-  },
-  {
-    id: 'm3',
-    type: 'text',
-    fromMe: true,
-    text: 'Received. Initializing the connection now.',
-    time: '10:44 AM',
-    read: true,
-  },
-  {
-    id: 'm4',
-    type: 'voice',
-    fromMe: false,
-    durationLabel: '0:45',
-    time: '10:44 AM',
-  },
-];
+type HeaderInfo = {
+  name: string;
+  avatar: string;
+  online: boolean;
+  isGroup: boolean;
+  memberCount?: number;
+};
+
+const DEFAULT_AVATAR = 'https://i.pravatar.cc/150?img=1';
+
+function formatTime(ts: Timestamp | null | undefined) {
+  if (!ts) return '';
+  return ts.toDate().toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' });
+}
 
 export default function ChatThreadScreen() {
-  const { id } = useLocalSearchParams<{ id: string }>();
-  const contact = (id && CONTACTS[id]) || {
-    name: 'Unknown Contact',
-    avatar: 'https://i.pravatar.cc/150?img=1',
+  // `id` is the CHAT DOCUMENT'S OWN Firestore id in the `chats` collection —
+  // the same id that new-contact.tsx / new-group.tsx / newchat.tsx already
+  // pass via router.push(`/chat/${chatDoc.id}`). It is NOT a user uid.
+  const { id: chatId } = useLocalSearchParams<{ id: string }>();
+  const currentUser = auth.currentUser;
+
+  const [header, setHeader] = useState<HeaderInfo>({
+    name: 'Loading...',
+    avatar: DEFAULT_AVATAR,
     online: false,
-  };
-
-  const [messages, setMessages] = useState<Message[]>(INITIAL_MESSAGES);
+    isGroup: false,
+  });
+  const [otherUserId, setOtherUserId] = useState<string | null>(null);
+  const [messages, setMessages] = useState<Message[]>([]);
   const [draft, setDraft] = useState('');
-  const [isTyping, setIsTyping] = useState(true);
+  const [isTyping, setIsTyping] = useState(false);
   const [playingVoiceId, setPlayingVoiceId] = useState<string | null>(null);
+  const [isRecordingVoice, setIsRecordingVoice] = useState(false);
+  const [loading, setLoading] = useState(true);
+  const [notFound, setNotFound] = useState(false);
   const listRef = useRef<FlatList>(null);
+  const typingTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const soundRef = useRef<Audio.Sound | null>(null);
 
+  // Unload audio sound on unmount
   useEffect(() => {
-    // Simulate the other person's typing indicator disappearing after a bit.
-    const t = setTimeout(() => setIsTyping(false), 4000);
-    return () => clearTimeout(t);
+    return () => {
+      if (soundRef.current) {
+        soundRef.current.unloadAsync().catch(() => {});
+      }
+    };
   }, []);
 
-  const handleSend = () => {
-    if (!draft.trim()) return;
-    const newMessage: Message = {
-      id: `m${Date.now()}`,
-      type: 'text',
-      fromMe: true,
-      text: draft.trim(),
-      time: new Date().toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' }),
-      read: false,
+  // ---------------------------------------------
+  // Guard: must be logged in and have a valid chat id
+  // ---------------------------------------------
+  useEffect(() => {
+    if (!currentUser) {
+      Alert.alert('Not signed in', 'Please log in again.');
+      router.back();
+      return;
+    }
+    if (!chatId) {
+      Alert.alert('Error', 'No chat selected.');
+      router.back();
+      return;
+    }
+  }, [currentUser, chatId]);
+
+  // ---------------------------------------------
+  // Subscribe to the chat document itself: participants, group info,
+  // typing flags, last-message metadata. All real-time via onSnapshot.
+  // ---------------------------------------------
+  useEffect(() => {
+    if (!currentUser || !chatId) return;
+    const myUid = currentUser.uid;
+
+    let unsubChat: (() => void) | undefined;
+    let unsubOtherUser: (() => void) | undefined;
+    let unsubMessages: (() => void) | undefined;
+
+    (async () => {
+      try {
+        const chatRef = doc(db, 'chats', chatId);
+        const initialSnap = await getDoc(chatRef);
+
+        if (!initialSnap.exists()) {
+          // Don't silently create a new doc here — if the chat doesn't
+          // exist, something upstream (newchat.tsx / new-group.tsx /
+          // new-contact.tsx) failed to create it properly.
+          setNotFound(true);
+          setLoading(false);
+          return;
+        }
+
+        unsubChat = onSnapshot(chatRef, (snap) => {
+          const data = snap.data();
+          if (!data) return;
+
+          const isGroup = !!data.isGroup;
+          const participants: string[] = data.participants || [];
+
+          if (isGroup) {
+            setHeader({
+              name: data.groupName || 'Group',
+              avatar: data.groupPhotoURL || DEFAULT_AVATAR,
+              online: false,
+              isGroup: true,
+              memberCount: data.memberCount ?? participants.length,
+            });
+            setOtherUserId(null);
+            // Group typing: show if ANY other participant is typing.
+            const typingMap = data.typing || {};
+            const someoneTyping = participants.some(
+              (uid) => uid !== myUid && typingMap[uid]
+            );
+            setIsTyping(someoneTyping);
+          } else {
+            const otherUid = participants.find((uid) => uid !== myUid) || null;
+            setOtherUserId(otherUid);
+            if (data.typing && otherUid) {
+              setIsTyping(!!data.typing[otherUid]);
+            }
+            // Prefer participantInfo cached on the chat doc as a fallback
+            // while the live user-profile listener below spins up.
+            const cached = otherUid ? data.participantInfo?.[otherUid] : null;
+            if (cached && header.name === 'Loading...') {
+              setHeader({
+                name: cached.fullName || 'Unknown Contact',
+                avatar: cached.photoURL || DEFAULT_AVATAR,
+                online: cached.status === 'online',
+                isGroup: false,
+              });
+            }
+          }
+        });
+
+        // For 1:1 chats, also live-listen to the other user's own profile
+        // doc so name/avatar/online-status update in real time even if the
+        // cached participantInfo on the chat doc goes stale.
+        const data = initialSnap.data();
+        if (!data?.isGroup) {
+          const participants: string[] = data?.participants || [];
+          const otherUid = participants.find((uid) => uid !== myUid);
+          if (otherUid) {
+            const otherUserRef = doc(db, 'users', otherUid);
+            unsubOtherUser = onSnapshot(otherUserRef, (uSnap) => {
+              const uData = uSnap.data();
+              if (uData) {
+                setHeader({
+                  name: uData.fullName || uData.displayName || 'Unknown Contact',
+                  avatar: uData.photoURL || DEFAULT_AVATAR,
+                  online: uData.status === 'online',
+                  isGroup: false,
+                });
+              }
+            });
+          }
+        }
+
+        // Messages, ordered oldest -> newest.
+        const messagesRef = collection(db, 'chats', chatId, 'messages');
+        const messagesQuery = query(messagesRef, orderBy('createdAt', 'asc'));
+        unsubMessages = onSnapshot(messagesQuery, (snap) => {
+          const list: Message[] = snap.docs.map((d) => {
+            const mData = d.data();
+            const createdAt: Timestamp | null = mData.createdAt ?? null;
+            return {
+              id: d.id,
+              type: mData.type || 'text',
+              fromMe: mData.senderId === myUid,
+              senderId: mData.senderId,
+              text: mData.text,
+              imageUri: mData.imageUri,
+              audioUrl: mData.audioUrl,
+              fileName: mData.fileName,
+              durationLabel: mData.durationLabel,
+              time: formatTime(createdAt),
+              read: !!mData.read,
+              createdAt,
+            };
+          });
+          setMessages(list);
+          setLoading(false);
+          requestAnimationFrame(() => listRef.current?.scrollToEnd({ animated: false }));
+
+          markIncomingAsRead(chatId, list, myUid);
+        });
+      } catch (err) {
+        console.error('[Chat] Failed to initialize chat:', err);
+        setLoading(false);
+        Alert.alert('Error', 'Could not load this chat. Please check your connection.');
+      }
+    })();
+
+    return () => {
+      unsubMessages?.();
+      unsubChat?.();
+      unsubOtherUser?.();
+      // Clear my typing flag when leaving the screen.
+      updateDoc(doc(db, 'chats', chatId), { [`typing.${myUid}`]: false }).catch(() => {});
     };
-    setMessages((prev) => [...prev, newMessage]);
-    setDraft('');
-    requestAnimationFrame(() => listRef.current?.scrollToEnd({ animated: true }));
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [currentUser?.uid, chatId]);
+
+  // ---------------------------------------------
+  // Mark unread messages (sent by someone else) as read
+  // ---------------------------------------------
+  const markIncomingAsRead = async (cId: string, list: Message[], myUid: string) => {
+    const unread = list.filter((m) => !m.fromMe && !m.read);
+    if (unread.length === 0) return;
+    try {
+      const batch = writeBatch(db);
+      unread.forEach((m) => {
+        batch.update(doc(db, 'chats', cId, 'messages', m.id), { read: true });
+      });
+      await batch.commit();
+
+      // Reset my own unread counter on the chat doc too, if you're tracking
+      // per-user unread counts there (new-group.tsx already writes this
+      // shape: unreadCount: { [uid]: number }).
+      await updateDoc(doc(db, 'chats', cId), {
+        [`unreadCount.${myUid}`]: 0,
+      }).catch(() => {});
+    } catch (err) {
+      console.log('[Chat] Failed to mark messages as read:', err);
+    }
   };
 
-  const toggleVoicePlayback = (messageId: string) => {
-    setPlayingVoiceId((prev) => (prev === messageId ? null : messageId));
-    // TODO: wire up expo-av (or similar) to actually play the audio file here.
+  // ---------------------------------------------
+  // Typing indicator — debounced update of my typing flag on the chat doc
+  // ---------------------------------------------
+  const handleDraftChange = (text: string) => {
+    setDraft(text);
+    if (!chatId || !currentUser) return;
+
+    updateDoc(doc(db, 'chats', chatId), {
+      [`typing.${currentUser.uid}`]: text.length > 0,
+    }).catch(() => {});
+
+    if (typingTimeoutRef.current) clearTimeout(typingTimeoutRef.current);
+    typingTimeoutRef.current = setTimeout(() => {
+      updateDoc(doc(db, 'chats', chatId), {
+        [`typing.${currentUser.uid}`]: false,
+      }).catch(() => {});
+    }, 3000);
+  };
+
+  // ---------------------------------------------
+  // Push Notification Helper
+  // ---------------------------------------------
+  const notifyRecipient = async (messagePreview: string) => {
+    if (!otherUserId || !chatId) return;
+    try {
+      const recipientDoc = await getDoc(doc(db, 'users', otherUserId));
+      if (recipientDoc.exists()) {
+        const pushToken = recipientDoc.data().pushToken;
+        if (pushToken) {
+          const senderName = currentUser?.displayName || 'ChatVpn User';
+          sendPushNotification(pushToken, senderName, messagePreview, { chatId });
+        }
+      }
+    } catch (err) {
+      console.log('[Chat] Push notification send error:', err);
+    }
+  };
+
+  // ---------------------------------------------
+  // Send a text message
+  // ---------------------------------------------
+  const handleSend = async () => {
+    if (!draft.trim() || !chatId || !currentUser) return;
+    const text = draft.trim();
+    setDraft('');
+
+    try {
+      const messagesRef = collection(db, 'chats', chatId, 'messages');
+      await addDoc(messagesRef, {
+        type: 'text',
+        senderId: currentUser.uid,
+        text,
+        createdAt: serverTimestamp(),
+        read: false,
+      });
+
+      await updateDoc(doc(db, 'chats', chatId), {
+        lastMessage: text,
+        lastMessageTime: serverTimestamp(),
+        lastMessageSenderId: currentUser.uid,
+        [`typing.${currentUser.uid}`]: false,
+      });
+
+      notifyRecipient(text);
+      requestAnimationFrame(() => listRef.current?.scrollToEnd({ animated: true }));
+    } catch (err) {
+      console.error('[Chat] Failed to send message:', err);
+      Alert.alert('Error', 'Message failed to send. Please try again.');
+      setDraft(text); // restore draft so the user doesn't lose it
+    }
+  };
+
+  // ---------------------------------------------
+  // Send a voice message
+  // ---------------------------------------------
+  const handleVoiceRecordComplete = async (audioUri: string, durationSeconds: number) => {
+    setIsRecordingVoice(false);
+    if (!chatId || !currentUser) return;
+
+    try {
+      const response = await fetch(audioUri);
+      const blob = await response.blob();
+
+      const filePath = `chat_audio/${chatId}/${Date.now()}_${currentUser.uid}.m4a`;
+      const storageRef = ref(storage, filePath);
+      await uploadBytes(storageRef, blob);
+      const downloadUrl = await getDownloadURL(storageRef);
+
+      const mins = Math.floor(durationSeconds / 60);
+      const secs = durationSeconds % 60;
+      const durationLabel = `${mins}:${secs.toString().padStart(2, '0')}`;
+
+      const messagesRef = collection(db, 'chats', chatId, 'messages');
+      await addDoc(messagesRef, {
+        type: 'voice',
+        senderId: currentUser.uid,
+        audioUrl: downloadUrl,
+        durationLabel,
+        createdAt: serverTimestamp(),
+        read: false,
+      });
+
+      await updateDoc(doc(db, 'chats', chatId), {
+        lastMessage: '🎤 Voice message',
+        lastMessageTime: serverTimestamp(),
+        lastMessageSenderId: currentUser.uid,
+        [`typing.${currentUser.uid}`]: false,
+      });
+
+      notifyRecipient('🎤 Sent you a voice message');
+      requestAnimationFrame(() => listRef.current?.scrollToEnd({ animated: true }));
+    } catch (err) {
+      console.error('[Chat] Failed to send voice recording:', err);
+      Alert.alert('Error', 'Failed to upload voice message.');
+    }
+  };
+
+  // ---------------------------------------------
+  // Voice Audio Playback using expo-av
+  // ---------------------------------------------
+  const toggleVoicePlayback = async (item: Message) => {
+    if (!Audio) {
+      Alert.alert('Playback Unavailable', 'Audio playback is not supported in this preview environment.');
+      return;
+    }
+
+    if (playingVoiceId === item.id) {
+      if (soundRef.current) {
+        await soundRef.current.pauseAsync().catch(() => {});
+      }
+      setPlayingVoiceId(null);
+      return;
+    }
+
+    try {
+      if (soundRef.current) {
+        await soundRef.current.unloadAsync().catch(() => {});
+        soundRef.current = null;
+      }
+
+      const audioUri = item.audioUrl || item.imageUri;
+      if (!audioUri) {
+        Alert.alert('Error', 'Audio file not found.');
+        return;
+      }
+
+      const { sound } = await Audio.Sound.createAsync(
+        { uri: audioUri },
+        { shouldPlay: true }
+      );
+
+      soundRef.current = sound;
+      setPlayingVoiceId(item.id);
+
+      sound.setOnPlaybackStatusUpdate((status) => {
+        if (status.isLoaded && status.didJustFinish) {
+          setPlayingVoiceId(null);
+          sound.unloadAsync().catch(() => {});
+          soundRef.current = null;
+        }
+      });
+    } catch (error) {
+      console.error('[Chat] Failed to play voice audio:', error);
+      Alert.alert('Error', 'Unable to play voice message.');
+      setPlayingVoiceId(null);
+    }
   };
 
   const handleBack = () => router.back();
-  const handleCall = () => Alert.alert('Voice call', `Calling ${contact.name}...`);
-  const handleVideoCall = () => Alert.alert('Video call', `Starting video call with ${contact.name}...`);
-  const handleAttach = () => Alert.alert('Attach', 'Open camera / file / gallery picker here.');
+  const handleCall = () => Alert.alert('Voice call', `Calling ${header.name}...`);
+  const handleVideoCall = () => Alert.alert('Video call', `Starting video call with ${header.name}...`);
+  const handleAttach = () =>
+    Alert.alert(
+      'Attach',
+      'Open camera / file / gallery picker here.'
+    );
   const handleEmoji = () => Alert.alert('Emoji picker', 'Open your emoji picker here.');
   const handleMicOrSend = () => {
     if (draft.trim()) {
       handleSend();
     } else {
-      Alert.alert('Voice message', 'Hold to record a voice message.');
+      setIsRecordingVoice(true);
     }
   };
 
@@ -212,17 +550,30 @@ export default function ChatThreadScreen() {
     // voice message
     const isPlaying = playingVoiceId === item.id;
     return (
-      <View style={[styles.bubbleWrap, styles.bubbleWrapLeft]}>
-        <View style={styles.voiceBubble}>
+      <View
+        style={[
+          styles.bubbleWrap,
+          item.fromMe ? styles.bubbleWrapRight : styles.bubbleWrapLeft,
+        ]}
+      >
+        <View
+          style={[
+            styles.voiceBubble,
+            item.fromMe && { backgroundColor: colors.bubbleSent },
+          ]}
+        >
           <TouchableOpacity
-            style={styles.voicePlayButton}
+            style={[
+              styles.voicePlayButton,
+              item.fromMe && { backgroundColor: 'rgba(255,255,255,0.2)' },
+            ]}
             activeOpacity={0.8}
-            onPress={() => toggleVoicePlayback(item.id)}
+            onPress={() => toggleVoicePlayback(item)}
           >
             <MaterialIcons
               name={isPlaying ? 'pause' : 'play-arrow'}
               size={22}
-              color={colors.primary}
+              color={item.fromMe ? colors.white : colors.primary}
             />
           </TouchableOpacity>
           <View style={styles.waveformRow}>
@@ -233,39 +584,85 @@ export default function ChatThreadScreen() {
                   styles.waveBar,
                   {
                     height: h,
-                    backgroundColor: i < 4 ? colors.waveActive : colors.waveInactive,
+                    backgroundColor: item.fromMe
+                      ? i < 4
+                        ? '#ffffff'
+                        : 'rgba(255,255,255,0.4)'
+                      : i < 4
+                      ? colors.waveActive
+                      : colors.waveInactive,
                   },
                 ]}
               />
             ))}
           </View>
-          <Text style={styles.voiceDuration}>{item.durationLabel}</Text>
+          <Text
+            style={[
+              styles.voiceDuration,
+              item.fromMe && { color: colors.white },
+            ]}
+          >
+            {item.durationLabel || '0:00'}
+          </Text>
         </View>
       </View>
     );
   };
 
+  if (loading) {
+    return (
+      <SafeAreaView style={[styles.safeArea, styles.centered]}>
+        <ActivityIndicator size="large" color={colors.primary} />
+      </SafeAreaView>
+    );
+  }
+
+  if (notFound) {
+    return (
+      <SafeAreaView style={[styles.safeArea, styles.centered]}>
+        <Text style={{ color: colors.onSurface, fontSize: 16, marginBottom: 12 }}>
+          Chat not found.
+        </Text>
+        <TouchableOpacity
+          onPress={handleBack}
+          style={{
+            backgroundColor: colors.primary,
+            paddingHorizontal: 16,
+            paddingVertical: 10,
+            borderRadius: 8,
+          }}
+        >
+          <Text style={{ color: colors.white, fontWeight: '600' }}>Go Back</Text>
+        </TouchableOpacity>
+      </SafeAreaView>
+    );
+  }
+
   return (
     <SafeAreaView style={styles.safeArea}>
       <StatusBar barStyle="dark-content" backgroundColor={colors.background} />
 
-      {/* ---------------- Header ---------------- */}
+      {/* Header */}
       <View style={styles.header}>
         <TouchableOpacity onPress={handleBack} hitSlop={10}>
           <MaterialIcons name="arrow-back" size={24} color={colors.onSurface} />
         </TouchableOpacity>
 
         <View style={styles.headerAvatarWrap}>
-          <Image source={{ uri: contact.avatar }} style={styles.headerAvatar} />
-          {contact.online && <View style={styles.onlineDot} />}
+          <Image source={{ uri: header.avatar }} style={styles.headerAvatar} />
+          {header.online && !header.isGroup && <View style={styles.onlineDot} />}
         </View>
 
         <View style={styles.headerNameBlock}>
           <Text style={styles.headerName} numberOfLines={1}>
-            {contact.name}
+            {header.name}
           </Text>
           <Text style={styles.headerStatus}>
-            {contact.online ? 'ONLINE' : 'OFFLINE'}
+            {header.isGroup
+              ? `${header.memberCount ?? ''} members`.trim()
+              : header.online
+              ? 'ONLINE'
+              : 'OFFLINE'}
           </Text>
         </View>
 
@@ -306,6 +703,13 @@ export default function ChatThreadScreen() {
           contentContainerStyle={styles.messagesList}
           showsVerticalScrollIndicator={false}
           onContentSizeChange={() => listRef.current?.scrollToEnd({ animated: false })}
+          ListEmptyComponent={
+            <View style={styles.emptyState}>
+              <Text style={styles.emptyStateText}>
+                No messages yet. Say hi to {header.name.split(' ')[0]}!
+              </Text>
+            </View>
+          }
           ListFooterComponent={
             isTyping ? (
               <View style={styles.typingRow}>
@@ -314,45 +718,51 @@ export default function ChatThreadScreen() {
                   <View style={styles.typingDot} />
                   <View style={styles.typingDot} />
                 </View>
-                <Text style={styles.typingText}>{contact.name.split(' ')[0]} is typing...</Text>
+                <Text style={styles.typingText}>
+                  {header.isGroup ? 'Someone is' : `${header.name.split(' ')[0]} is`} typing...
+                </Text>
               </View>
             ) : null
           }
         />
 
-        {/* Reaction bubble example (static, matches screenshot) */}
-        <TouchableOpacity style={styles.reactionBubble} activeOpacity={0.8}>
-          <Text style={{ fontSize: 16 }}>👍</Text>
-        </TouchableOpacity>
-
         {/* ---------------- Input bar ---------------- */}
-        <View style={styles.inputBar}>
-          <TouchableOpacity style={styles.attachButton} onPress={handleAttach} hitSlop={8}>
-            <MaterialIcons name="add" size={24} color={colors.onSurfaceVariant} />
-          </TouchableOpacity>
-
-          <View style={styles.inputWrap}>
-            <TextInput
-              style={styles.textInput}
-              placeholder="Secure message..."
-              placeholderTextColor={colors.placeholder}
-              value={draft}
-              onChangeText={setDraft}
-              multiline
+        {isRecordingVoice ? (
+          <View style={styles.inputBar}>
+            <AudioRecorder
+              onRecordingComplete={handleVoiceRecordComplete}
+              onCancel={() => setIsRecordingVoice(false)}
             />
-            <TouchableOpacity onPress={handleEmoji} hitSlop={8}>
-              <MaterialIcons name="emoji-emotions" size={22} color={colors.placeholder} />
+          </View>
+        ) : (
+          <View style={styles.inputBar}>
+            <TouchableOpacity style={styles.attachButton} onPress={handleAttach} hitSlop={8}>
+              <MaterialIcons name="add" size={24} color={colors.onSurfaceVariant} />
+            </TouchableOpacity>
+
+            <View style={styles.inputWrap}>
+              <TextInput
+                style={styles.textInput}
+                placeholder="Secure message..."
+                placeholderTextColor={colors.placeholder}
+                value={draft}
+                onChangeText={handleDraftChange}
+                multiline
+              />
+              <TouchableOpacity onPress={handleEmoji} hitSlop={8}>
+                <MaterialIcons name="emoji-emotions" size={22} color={colors.placeholder} />
+              </TouchableOpacity>
+            </View>
+
+            <TouchableOpacity style={styles.micButton} onPress={handleMicOrSend} activeOpacity={0.85}>
+              <MaterialIcons
+                name={draft.trim() ? 'send' : 'mic'}
+                size={22}
+                color={colors.white}
+              />
             </TouchableOpacity>
           </View>
-
-          <TouchableOpacity style={styles.micButton} onPress={handleMicOrSend} activeOpacity={0.85}>
-            <MaterialIcons
-              name={draft.trim() ? 'send' : 'mic'}
-              size={22}
-              color={colors.white}
-            />
-          </TouchableOpacity>
-        </View>
+        )}
       </KeyboardAvoidingView>
     </SafeAreaView>
   );
@@ -362,9 +772,9 @@ const WAVE_HEIGHTS = [10, 18, 26, 34, 20, 28, 16, 22, 12, 18];
 
 const styles = StyleSheet.create({
   safeArea: { flex: 1, backgroundColor: colors.background },
+  centered: { alignItems: 'center', justifyContent: 'center' },
   flex: { flex: 1 },
 
-  // Header
   header: {
     flexDirection: 'row',
     alignItems: 'center',
@@ -397,7 +807,6 @@ const styles = StyleSheet.create({
   headerStatus: { fontSize: 12, fontWeight: '600', color: colors.primary, marginTop: 2 },
   headerIconBtn: { marginLeft: 4 },
 
-  // Security chips
   chipsRow: {
     flexDirection: 'row',
     gap: 10,
@@ -416,8 +825,9 @@ const styles = StyleSheet.create({
   },
   chipText: { fontSize: 11, fontWeight: '700', letterSpacing: 0.4 },
 
-  // Messages
-  messagesList: { paddingHorizontal: 16, paddingTop: 16, paddingBottom: 12, gap: 14 },
+  messagesList: { paddingHorizontal: 16, paddingTop: 16, paddingBottom: 12, gap: 14, flexGrow: 1 },
+  emptyState: { flex: 1, alignItems: 'center', justifyContent: 'center', paddingTop: 60 },
+  emptyStateText: { color: colors.placeholder, fontSize: 14 },
   bubbleWrap: { maxWidth: '82%' },
   bubbleWrapLeft: { alignSelf: 'flex-start' },
   bubbleWrapRight: { alignSelf: 'flex-end' },
@@ -440,7 +850,6 @@ const styles = StyleSheet.create({
   bubbleTime: { fontSize: 11, color: colors.placeholder },
   bubbleTimeSent: { color: 'rgba(255,255,255,0.75)' },
 
-  // Image bubble
   imageBubble: {
     backgroundColor: colors.white,
     borderRadius: 18,
@@ -462,7 +871,6 @@ const styles = StyleSheet.create({
   },
   imageBubbleFileName: { fontSize: 13, fontWeight: '600', color: colors.primary, flex: 1, marginRight: 8 },
 
-  // Voice bubble
   voiceBubble: {
     flexDirection: 'row',
     alignItems: 'center',
@@ -490,31 +898,11 @@ const styles = StyleSheet.create({
   waveBar: { width: 3, borderRadius: 2 },
   voiceDuration: { fontSize: 12, fontWeight: '600', color: colors.onSurfaceVariant },
 
-  // Typing indicator
   typingRow: { flexDirection: 'row', alignItems: 'center', gap: 8, marginTop: 4, paddingLeft: 4 },
   typingDots: { flexDirection: 'row', gap: 3 },
   typingDot: { width: 6, height: 6, borderRadius: 3, backgroundColor: colors.placeholder },
   typingText: { fontSize: 13, fontStyle: 'italic', color: colors.onSurfaceVariant },
 
-  // Reaction bubble
-  reactionBubble: {
-    position: 'absolute',
-    right: 20,
-    bottom: 84,
-    width: 36,
-    height: 36,
-    borderRadius: 18,
-    backgroundColor: colors.white,
-    alignItems: 'center',
-    justifyContent: 'center',
-    shadowColor: '#0b1c30',
-    shadowOffset: { width: 0, height: 4 },
-    shadowOpacity: 0.12,
-    shadowRadius: 8,
-    elevation: 3,
-  },
-
-  // Input bar
   inputBar: {
     flexDirection: 'row',
     alignItems: 'center',

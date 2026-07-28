@@ -102,12 +102,12 @@ export default function AppSettingsScreen() {
   const toggleDebug = (val: boolean) => { setDebugLogs(val); saveSetting('debugLogs', val); };
 
   const handleSelect = (title: string, options: string[], current: string, setter: (v: string) => void, key: string) => {
-    Alert.alert(title, 'Select an option',
-      options.map((opt) => ({
-        text: opt,
-        onPress: () => { setter(opt); saveSetting(key, opt); },
-      })).concat([{ text: 'Cancel', style: 'cancel' }])
-    );
+    const buttons: any[] = options.map((opt) => ({
+      text: opt,
+      onPress: () => { setter(opt); saveSetting(key, opt); },
+    }));
+    buttons.push({ text: 'Cancel', style: 'cancel' });
+    Alert.alert(title, 'Select an option', buttons);
   };
 
   const handleClearCache = () => {

@@ -92,11 +92,9 @@ export default function ArchivedChatsScreen() {
       chatsQuery,
       (snapshot) => {
         const chats: ChatConversation[] = snapshot.docs
+          .filter((docSnap) => (docSnap.data().archivedBy ?? []).includes(user.uid))
           .map((docSnap) => {
             const data = docSnap.data();
-            const isArchived = (data.archivedBy ?? []).includes(user.uid);
-            if (!isArchived) return null;
-
             const isGroup = !!data.isGroup;
             const otherUid = (data.participants as string[]).find((uid) => uid !== user.uid);
             const otherInfo = otherUid ? data.participantInfo?.[otherUid] : null;
@@ -116,8 +114,7 @@ export default function ArchivedChatsScreen() {
               lastMessageTime: data.lastMessageTime ?? null,
               unreadCount: data.unreadCount?.[user.uid] ?? 0,
             };
-          })
-          .filter((c): c is ChatConversation => c !== null);
+          });
 
         setArchivedChats(chats);
         setLoading(false);

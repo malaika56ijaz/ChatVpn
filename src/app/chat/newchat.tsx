@@ -22,6 +22,8 @@ import {
   getDocs,
   addDoc,
   serverTimestamp,
+  onSnapshot,
+  documentId,
 } from 'firebase/firestore';
 import { db } from '../../config/firebase';
 import { useAuth } from '../../context/AuthContext';
@@ -87,76 +89,85 @@ export default function NewChatScreen() {
   const [searching, setSearching] = useState(false);
   const [searchResults, setSearchResults] = useState<AppUser[]>([]);
 
-  // ── Load the current user's real contacts/connections ──────────────────
-  // Assumes `users/{uid}/connections` subcollection storing connection uids.
+  // ── Live-listen to the current user's connections, then fetch the user
+  // docs for whichever uids are currently in that list. Using onSnapshot
+  // here (instead of a one-time getDocs on mount) means that adding a new
+  // contact from new-contact.tsx and navigating back to this screen shows
+  // it immediately, without needing to fully unmount/remount the screen.
   useEffect(() => {
     if (!user?.uid) return;
 
-    const loadContacts = async () => {
-      try {
-        setLoading(true);
+    setLoading(true);
 
-        const connectionsSnap = await getDocs(
-          collection(db, 'users', user.uid, 'connections')
-        );
-        const connectionUids = connectionsSnap.docs.map((d) => d.id);
+    const connectionsQuery = collection(db, 'users', user.uid, 'connections');
 
-        if (connectionUids.length === 0) {
+    const unsubscribe = onSnapshot(
+      connectionsQuery,
+      async (connectionsSnap) => {
+        try {
+          const connectionUids = connectionsSnap.docs.map((d) => d.id);
+
+          if (connectionUids.length === 0) {
+            setAllContacts([]);
+            setRecentContacts([]);
+            setLoading(false);
+            return;
+          }
+
+          // Firestore 'in' queries max out at 30 ids — chunk if needed
+          const chunks: string[][] = [];
+          for (let i = 0; i < connectionUids.length; i += 30) {
+            chunks.push(connectionUids.slice(i, i + 30));
+          }
+
+          const usersData: AppUser[] = [];
+          for (const chunk of chunks) {
+            const usersQuery = query(
+              collection(db, 'users'),
+              where(documentId(), 'in', chunk)
+            );
+            const snap = await getDocs(usersQuery);
+            snap.docs.forEach((d) => {
+              const data = d.data();
+              usersData.push({
+                uid: d.id,
+                fullName: data.fullName ?? 'Unknown',
+                username: data.username,
+                email: data.email,
+                photoURL: data.photoURL,
+                status: data.status ?? 'offline',
+                lastInteraction: data.lastInteraction ?? null,
+              });
+            });
+          }
+
+          usersData.sort((a, b) => a.fullName.localeCompare(b.fullName));
+          setAllContacts(usersData);
+
+          const recent = [...usersData]
+            .filter((u) => u.lastInteraction)
+            .sort(
+              (a, b) =>
+                (b.lastInteraction?.toMillis?.() ?? 0) -
+                (a.lastInteraction?.toMillis?.() ?? 0)
+            )
+            .slice(0, 6);
+          setRecentContacts(recent.length > 0 ? recent : usersData.slice(0, 6));
+        } catch (error) {
+          console.error('[NewChatScreen] contacts error:', error);
           setAllContacts([]);
           setRecentContacts([]);
+        } finally {
           setLoading(false);
-          return;
         }
-
-        // Firestore 'in' queries max out at 30 ids — chunk if needed
-        const chunks: string[][] = [];
-        for (let i = 0; i < connectionUids.length; i += 30) {
-          chunks.push(connectionUids.slice(i, i + 30));
-        }
-
-        const usersData: AppUser[] = [];
-        for (const chunk of chunks) {
-          const usersQuery = query(
-            collection(db, 'users'),
-            where('__name__', 'in', chunk)
-          );
-          const snap = await getDocs(usersQuery);
-          snap.docs.forEach((d) => {
-            const data = d.data();
-            usersData.push({
-              uid: d.id,
-              fullName: data.fullName ?? 'Unknown',
-              username: data.username,
-              email: data.email,
-              photoURL: data.photoURL,
-              status: data.status ?? 'offline',
-              lastInteraction: data.lastInteraction ?? null,
-            });
-          });
-        }
-
-        usersData.sort((a, b) => a.fullName.localeCompare(b.fullName));
-        setAllContacts(usersData);
-
-        const recent = [...usersData]
-          .filter((u) => u.lastInteraction)
-          .sort(
-            (a, b) =>
-              (b.lastInteraction?.toMillis?.() ?? 0) -
-              (a.lastInteraction?.toMillis?.() ?? 0)
-          )
-          .slice(0, 6);
-        setRecentContacts(recent.length > 0 ? recent : usersData.slice(0, 6));
-      } catch (error) {
-        console.error('[NewChatScreen] contacts error:', error);
-        setAllContacts([]);
-        setRecentContacts([]);
-      } finally {
+      },
+      (error) => {
+        console.error('[NewChatScreen] connections listener error:', error);
         setLoading(false);
       }
-    };
+    );
 
-    loadContacts();
+    return () => unsubscribe();
   }, [user?.uid]);
 
   // ── @username search against Firestore (requires `usernameLower` field) ─
@@ -345,16 +356,6 @@ export default function NewChatScreen() {
   return (
     <SafeAreaView style={styles.safeArea}>
       <StatusBar barStyle="dark-content" backgroundColor={colors.background} />
-
-      {/* Header */}
-      <View style={styles.header}>
-        <TouchableOpacity onPress={goBack} hitSlop={12} style={styles.backButton}>
-          <MaterialIcons name="arrow-back" size={22} color={colors.primary} />
-        </TouchableOpacity>
-        <Text style={styles.headerTitle}>New Chat</Text>
-        <View style={{ width: 40 }} />
-      </View>
-
       {loading ? (
         <View style={styles.loadingWrap}>
           <ActivityIndicator size="large" color={colors.primary} />
@@ -394,10 +395,7 @@ export default function NewChatScreen() {
                         <MaterialIcons name="group" size={22} color={colors.primary} />
                       </View>
                       <View style={styles.actionTextWrap}>
-                        <Text style={styles.actionTitle}>Create a New Group</Text>
-                        <Text style={styles.actionSubtitle}>
-                          Encrypted collaboration for teams
-                        </Text>
+                        <Text style={styles.actionTitle}>Create a New Group</Text>     
                       </View>
                       <MaterialIcons
                         name="chevron-right"
@@ -416,9 +414,6 @@ export default function NewChatScreen() {
                       </View>
                       <View style={styles.actionTextWrap}>
                         <Text style={styles.actionTitle}>Create a New Contact</Text>
-                        <Text style={styles.actionSubtitle}>
-                          Direct peer-to-peer vanishing chat
-                        </Text>
                       </View>
                       <MaterialIcons
                         name="chevron-right"
@@ -470,26 +465,6 @@ export default function NewChatScreen() {
 
 const styles = StyleSheet.create({
   safeArea: { flex: 1, backgroundColor: colors.background },
-
-  header: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'space-between',
-    paddingHorizontal: 16,
-    height: 64,
-    borderBottomWidth: 1,
-    borderBottomColor: 'rgba(190,200,203,0.3)',
-    backgroundColor: colors.background,
-  },
-  backButton: {
-    width: 40,
-    height: 40,
-    borderRadius: 20,
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
-  headerTitle: { fontSize: 18, fontWeight: '600', color: colors.onSurface },
-
   loadingWrap: { flex: 1, alignItems: 'center', justifyContent: 'center' },
 
   listContent: { paddingHorizontal: 16, paddingTop: 24, paddingBottom: 40 },
@@ -500,15 +475,18 @@ const styles = StyleSheet.create({
     backgroundColor: colors.surfaceContainerLowest,
     borderWidth: 1,
     borderColor: colors.outlineVariant,
-    borderRadius: 12,
+    borderRadius: 28,
     paddingHorizontal: 16,
     height: 52,
-    gap: 10,
+    gap: 7,
     shadowColor: colors.onSurface,
     shadowOffset: { width: 0, height: 1 },
     shadowOpacity: 0.04,
-    shadowRadius: 3,
+    shadowRadius: 4,
     elevation: 1,
+    marginTop:25,
+    marginBottom:0,
+
   },
   searchInput: { flex: 1, fontSize: 16, color: colors.onSurface },
 
@@ -519,9 +497,10 @@ const styles = StyleSheet.create({
     backgroundColor: colors.surfaceContainerLowest,
     borderWidth: 1,
     borderColor: colors.outlineVariant,
-    borderRadius: 12,
-    padding: 16,
-    gap: 16,
+    borderRadius: 28,
+    padding: 10,
+    gap: 10,
+    marginBottom:10,
   },
   actionIcon: {
     width: 48,
@@ -532,7 +511,6 @@ const styles = StyleSheet.create({
   },
   actionTextWrap: { flex: 1 },
   actionTitle: { fontSize: 16, fontWeight: '600', color: colors.onSurface },
-  actionSubtitle: { fontSize: 14, color: colors.onSurfaceVariant, marginTop: 2 },
 
   section: { marginTop: 32, gap: 16 },
   sectionTitle: {

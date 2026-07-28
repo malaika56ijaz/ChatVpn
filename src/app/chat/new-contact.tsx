@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import {
   StyleSheet,
   Text,
@@ -10,8 +10,10 @@ import {
   Image,
   ActivityIndicator,
   StatusBar,
-  Dimensions,
   Alert,
+  Animated,
+  KeyboardAvoidingView,
+  Platform,
 } from 'react-native';
 import { MaterialIcons } from '@expo/vector-icons';
 import { router } from 'expo-router';
@@ -19,7 +21,6 @@ import {
   collection,
   query,
   where,
-  orderBy,
   limit,
   getDocs,
   addDoc,
@@ -27,351 +28,442 @@ import {
   doc,
   getDoc,
   setDoc,
-  updateDoc,
-  arrayUnion,
 } from 'firebase/firestore';
 import { ref, uploadBytes, getDownloadURL } from 'firebase/storage';
 import * as ImagePicker from 'expo-image-picker';
-import { db, storage } from '../../config/firebase';
-import { useAuth } from '../../context/AuthContext';
+import { db, storage } from '@/config/firebase';
+import { useAuth } from '@/context/AuthContext';
 
-const { width } = Dimensions.get('window');
-
-const COLORS = {
-  primary: '#005f6e',
+// ─── theme ────────────────────────────────────────────────────────────────────
+const C = {
+  primary:          '#005f6e',
+  primaryDark:      '#004a56',
   primaryContainer: '#007a8c',
-  background: '#f8f9ff',
-  surface: '#ffffff',
-  onSurface: '#0b1c30',
-  onSurfaceVariant: '#3e484b',
-  outline: '#6e797c',
-  outlineVariant: 'rgba(203, 219, 245, 0.5)',
-  surfaceContainerLow: '#eff4ff',
-  inverseSurface: '#213145',
+  bg:               '#f8f9ff',
+  surface:          '#ffffff',
+  onSurface:        '#0b1c30',
+  outline:          '#6e797c',
+  success:          '#22c55e',
+  successBg:        '#f0fdf4',
+  error:            '#ef4444',
+  errorBg:          '#fef2f2',
+  warning:          '#f59e0b',
+  warningBg:        '#fffbeb',
+  inverseSurface:   '#213145',
   inverseOnSurface: '#eaf1ff',
-  primaryFixedDim: '#7ad3e7',
-  tertiaryContainer: '#666e85',
-  success: '#22c55e',
-  danger: '#ef4444',
+  tertiaryContainer:'#666e85',
+  border:           'rgba(110,121,124,0.25)',
 };
+
+// ─── search mode tabs ─────────────────────────────────────────────────────────
+type SearchMode = 'phone' | 'username' | 'email';
+
+const MODES: { key: SearchMode; label: string; icon: string; placeholder: string }[] = [
+  { key: 'phone',    label: 'Phone',    icon: 'phone',            placeholder: '+92 300 1234567' },
+  { key: 'username', label: 'Username', icon: 'alternate-email',  placeholder: '@secure_handle'  },
+  { key: 'email',    label: 'Email',    icon: 'mail-outline',     placeholder: 'user@example.com'},
+];
+
+// ─── verification status ──────────────────────────────────────────────────────
+type VerifyStatus = 'idle' | 'searching' | 'found' | 'not_found' | 'error';
 
 export default function CreateContactScreen() {
   const { user } = useAuth();
 
-  // Form states
-  const [name, setName] = useState('');
-  const [contactId, setContactId] = useState('');
-  const [note, setNote] = useState('');
+  // ── search ──
+  const [mode,         setMode]         = useState<SearchMode>('phone');
+  const [searchValue,  setSearchValue]  = useState('');
+  const [verifyStatus, setVerifyStatus] = useState<VerifyStatus>('idle');
+  const [foundUser,    setFoundUser]    = useState<any>(null);
+
+  // ── contact form ──
+  const [name,      setName]      = useState('');
+  const [note,      setNote]      = useState('');
   const [avatarUri, setAvatarUri] = useState<string | null>(null);
-  const [avatarUrl, setAvatarUrl] = useState<string | null>(null);
 
-  // UI states
+  // ── ui ──
   const [focusedField, setFocusedField] = useState<string | null>(null);
-  const [isSaving, setIsSaving] = useState(false);
-  const [isSaved, setIsSaved] = useState(false);
-  const [showToast, setShowToast] = useState(false);
-  const [searchingUser, setSearchingUser] = useState(false);
-  const [foundUser, setFoundUser] = useState<any>(null);
+  const [isSaving,     setIsSaving]     = useState(false);
+  const [isSaved,      setIsSaved]      = useState(false);
+  const [showToast,    setShowToast]    = useState(false);
 
-  // ── Search for user by username/email in real-time ────────────────────
+  // ── animation for found card ──
+  const cardAnim = useRef(new Animated.Value(0)).current;
+
+  // ── reset when mode changes ───────────────────────────────────────────
   useEffect(() => {
-    if (!contactId.trim() || contactId.length < 3) {
+    setSearchValue('');
+    setFoundUser(null);
+    setVerifyStatus('idle');
+    setName('');
+  }, [mode]);
+
+  // ── debounced search ──────────────────────────────────────────────────
+  useEffect(() => {
+    if (!searchValue.trim() || searchValue.length < 3) {
       setFoundUser(null);
+      setVerifyStatus('idle');
       return;
     }
 
-    const searchUser = async () => {
-      try {
-        setSearchingUser(true);
-        const cleanId = contactId.toLowerCase().replace('@', '');
+    const timer = setTimeout(() => searchUser(), 600);
+    return () => clearTimeout(timer);
+  }, [searchValue, mode]);
 
-        // Search by username
-        let usersQuery = query(
-          collection(db, 'users'),
-          where('usernameLower', '==', cleanId),
-          limit(1)
+  // ── animate card in/out ───────────────────────────────────────────────
+  useEffect(() => {
+    Animated.spring(cardAnim, {
+      toValue: verifyStatus === 'found' ? 1 : 0,
+      useNativeDriver: true,
+      friction: 8,
+      tension: 100,
+    }).start();
+  }, [verifyStatus]);
+
+  // ── search logic ──────────────────────────────────────────────────────
+  const searchUser = async () => {
+    if (!searchValue.trim()) return;
+    setVerifyStatus('searching');
+    setFoundUser(null);
+
+    try {
+      let snap: any = { empty: true };
+
+      if (mode === 'phone') {
+        // Normalize phone — remove spaces, dashes
+        const normalized = searchValue.replace(/[\s\-\(\)]/g, '');
+        snap = await getDocs(
+          query(collection(db, 'users'), where('phone', '==', normalized), limit(1))
         );
-
-        let snap = await getDocs(usersQuery);
-
-        // If not found by username, try email
-        if (snap.empty) {
-          usersQuery = query(
-            collection(db, 'users'),
-            where('email', '==', contactId.toLowerCase()),
-            limit(1)
-          );
-          snap = await getDocs(usersQuery);
-        }
-
-        if (!snap.empty) {
-          const userDoc = snap.docs[0];
-          const data = userDoc.data();
-          setFoundUser({
-            uid: userDoc.id,
-            fullName: data.fullName,
-            username: data.username,
-            email: data.email,
-            photoURL: data.photoURL,
-            status: data.status,
-          });
-          setName(data.fullName || '');
-        } else {
-          setFoundUser(null);
-        }
-      } catch (error) {
-        console.error('[CreateContact] search error:', error);
-        setFoundUser(null);
-      } finally {
-        setSearchingUser(false);
+      } else if (mode === 'username') {
+        const clean = searchValue.toLowerCase().replace('@', '').trim();
+        snap = await getDocs(
+          query(collection(db, 'users'), where('usernameLower', '==', clean), limit(1))
+        );
+      } else if (mode === 'email') {
+        snap = await getDocs(
+          query(collection(db, 'users'), where('email', '==', searchValue.toLowerCase().trim()), limit(1))
+        );
       }
-    };
 
-    const debounce = setTimeout(searchUser, 500);
-    return () => clearTimeout(debounce);
-  }, [contactId]);
+      if (!snap.empty) {
+        const d    = snap.docs[0];
+        const data = d.data();
 
-  // ── Pick avatar image ───────────────────────────────────────────────────
+        // Don't show yourself
+        if (d.id === user?.uid) {
+          setVerifyStatus('not_found');
+          return;
+        }
+
+        setFoundUser({
+          uid:      d.id,
+          fullName: data.fullName || '',
+          username: data.username || '',
+          email:    data.email    || '',
+          phone:    data.phone    || '',
+          photoURL: data.photoURL || '',
+          status:   data.status   || 'offline',
+        });
+        setName(data.fullName || '');
+        setVerifyStatus('found');
+      } else {
+        setVerifyStatus('not_found');
+      }
+    } catch (e: any) {
+      console.error('[CreateContact] search error:', e);
+      setVerifyStatus('error');
+    }
+  };
+
+  // ── pick avatar ───────────────────────────────────────────────────────
   const handlePickAvatar = async () => {
-    try {
-      const permission = await ImagePicker.requestMediaLibraryPermissionsAsync();
-      if (!permission.granted) {
-        Alert.alert('Permission needed', 'Please allow access to photos.');
-        return;
-      }
+    const perm = await ImagePicker.requestMediaLibraryPermissionsAsync();
+    if (!perm.granted) { Alert.alert('Permission needed', 'Allow access to photos.'); return; }
 
-      const result = await ImagePicker.launchImageLibraryAsync({
-        mediaTypes: ImagePicker.MediaTypeOptions.Images,
-        quality: 0.7,
-        allowsEditing: true,
-        aspect: [1, 1],
-      });
-
-      if (!result.canceled && result.assets?.[0]) {
-        setAvatarUri(result.assets[0].uri);
-      }
-    } catch (error) {
-      console.error('[CreateContact] pick avatar error:', error);
-    }
+    const result = await ImagePicker.launchImageLibraryAsync({
+      mediaTypes: ImagePicker.MediaTypeOptions.Images,
+      quality: 0.7, allowsEditing: true, aspect: [1, 1],
+    });
+    if (!result.canceled && result.assets?.[0]) setAvatarUri(result.assets[0].uri);
   };
 
-  // ── Upload avatar to Firebase Storage ───────────────────────────────────
+  // ── upload avatar ─────────────────────────────────────────────────────
   const uploadAvatar = async (): Promise<string | null> => {
-    if (!avatarUri || !user?.uid) return avatarUrl;
-
+    if (!avatarUri || !user?.uid) return null;
     try {
-      const response = await fetch(avatarUri);
-      const blob = await response.blob();
-      const filename = `contacts/${user.uid}_${Date.now()}.jpg`;
-      const storageRef = ref(storage, filename);
-      await uploadBytes(storageRef, blob);
-      return await getDownloadURL(storageRef);
-    } catch (error) {
-      console.error('[CreateContact] upload error:', error);
-      return null;
-    }
+      const blob = await (await fetch(avatarUri)).blob();
+      const r    = ref(storage, `contacts/${user.uid}_${Date.now()}.jpg`);
+      await uploadBytes(r, blob);
+      return await getDownloadURL(r);
+    } catch (e) { return null; }
   };
 
-  // ── Save contact to Firestore ───────────────────────────────────────────
+  // ── save contact ──────────────────────────────────────────────────────
   const handleSaveContact = async () => {
-    if (!user?.uid) {
-      Alert.alert('Error', 'You must be logged in.');
-      return;
-    }
-
-    if (!name.trim()) {
-      Alert.alert('Error', 'Please enter a contact name.');
-      return;
-    }
-
-    if (!contactId.trim()) {
-      Alert.alert('Error', 'Please enter a username or email.');
-      return;
-    }
-
+    if (!user?.uid)    { Alert.alert('Error', 'You must be logged in.'); return; }
+    if (!name.trim())  { Alert.alert('Error', 'Please enter a contact name.'); return; }
     if (isSaving || isSaved) return;
+
+    // Must verify before saving
+    if (searchValue.trim() && verifyStatus !== 'found') {
+      Alert.alert(
+        'Verify First',
+        'Please wait for verification to complete or clear the search field.'
+      );
+      return;
+    }
 
     setIsSaving(true);
 
     try {
-      let targetUser = foundUser;
+      const uploadedPhoto = await uploadAvatar();
 
-      // If user not found by search, try one more time
-      if (!targetUser) {
-        const cleanId = contactId.toLowerCase().replace('@', '');
-        const usersQuery = query(
-          collection(db, 'users'),
-          where('usernameLower', '==', cleanId),
-          limit(1)
-        );
-        const snap = await getDocs(usersQuery);
-        if (!snap.empty) {
-          const doc = snap.docs[0];
-          targetUser = { uid: doc.id, ...doc.data() };
-        }
-      }
-
-      if (!targetUser) {
-        Alert.alert('User Not Found', 'No user found with that username or email.');
-        setIsSaving(false);
-        return;
-      }
-
-      if (targetUser.uid === user.uid) {
-        Alert.alert("Error", "You cannot add yourself.");
-        setIsSaving(false);
-        return;
-      }
-      // Check if contact already exists
-        const contactRef = doc(
-          db,
-          "users",
-          user.uid,
-          "contacts",
-          targetUser.uid
-        );
-
-        const existingContact = await getDoc(contactRef);
-
-        if (existingContact.exists()) {
-          Alert.alert(
-            "Already Added",
-            "This contact is already in your contact list."
-          );
-          setIsSaving(false);
-          return;
-        }
-
-      // Upload avatar if selected
-      const uploadedPhotoURL = await uploadAvatar();
-
-      // Save contact to user's contacts subcollection
-      await setDoc(
-        doc(db, 'users', user.uid, 'contacts', targetUser.uid),
-        {
-          uid: targetUser.uid,
+      // ── unlinked contact ──
+      if (!foundUser) {
+        await addDoc(collection(db, 'users', user.uid, 'contacts'), {
           fullName: name.trim(),
-          originalName: targetUser.fullName,
-          username: targetUser.username,
-          email: targetUser.email,
-          photoURL: uploadedPhotoURL || targetUser.photoURL || null,
-          note: note.trim() || null,
-          status: targetUser.status || 'offline',
-          addedAt: serverTimestamp(),
-        },
-        { merge: true }
-      );
+          username: null,
+          email:    null,
+          phone:    null,
+          photoURL: uploadedPhoto || null,
+          note:     note.trim() || null,
+          linked:   false,
+          addedAt:  serverTimestamp(),
+        });
+        triggerSuccess();
+        return;
+      }
 
-      // Also add to connections for chat functionality
+      // ── linked contact ──
+
+      // Check duplicate
+      const contactRef = doc(db, 'users', user.uid, 'contacts', foundUser.uid);
+      if ((await getDoc(contactRef)).exists()) {
+        Alert.alert('Already Added', 'This contact is already in your list.');
+        setIsSaving(false);
+        return;
+      }
+
+      // Save contact
+      await setDoc(contactRef, {
+        uid:          foundUser.uid,
+        fullName:     name.trim(),
+        originalName: foundUser.fullName,
+        username:     foundUser.username,
+        email:        foundUser.email,
+        phone:        foundUser.phone,
+        photoURL:     uploadedPhoto || foundUser.photoURL || null,
+        note:         note.trim() || null,
+        status:       foundUser.status || 'offline',
+        linked:       true,
+        addedAt:      serverTimestamp(),
+      });
+
+      // Mutual connections
+      await setDoc(doc(db, 'users', user.uid,       'connections', foundUser.uid), { connectedAt: serverTimestamp() }, { merge: true });
+      await setDoc(doc(db, 'users', foundUser.uid,  'connections', user.uid),      { connectedAt: serverTimestamp() }, { merge: true });
+
+      // Create conversation
+      const members        = [user.uid, foundUser.uid].sort();
+      const conversationId = members.join('_');
       await setDoc(
-        doc(db, 'users', user.uid, 'connections', targetUser.uid),
-        { connectedAt: serverTimestamp() },
+        doc(db, 'conversations', conversationId),
+        { members, createdAt: serverTimestamp(), lastMessage: '', lastMessageTime: serverTimestamp(), lastSender: '' },
         { merge: true }
       );
 
-      // Save reverse connection
-        await setDoc(
-          doc(
-            db,
-            "users",
-            targetUser.uid,
-            "connections",
-            user.uid
-          ),
-          {
-            connectedAt: serverTimestamp(),
-          },
-          {
-            merge: true,
-          }
-        );
-
-        const members = [user.uid, targetUser.uid].sort();
-        const conversationId = members.join("_");
-
-        await setDoc(
-          doc(db, "conversations", conversationId),
-          {
-            members,
-            createdAt: serverTimestamp(),
-            lastMessage: "",
-            lastMessageTime: serverTimestamp(),
-            lastSender: "",
-          },
-          { merge: true }
-        );
-
-      setIsSaving(false);
-      setIsSaved(true);
-      setShowToast(true);
-
-      setTimeout(() => {
-        setShowToast(false);
-        router.back();
-      }, 2000);
-    } catch (error: any) {
-      console.error('[CreateContact] save error:', error);
-      Alert.alert('Error', error.message || 'Failed to save contact.');
+      triggerSuccess();
+    } catch (e: any) {
+      console.error('[CreateContact] save error:', e);
+      Alert.alert('Error', e.message || 'Failed to save contact.');
       setIsSaving(false);
     }
   };
 
-  const goBack = () => router.back();
+  const triggerSuccess = () => {
+    setIsSaving(false);
+    setIsSaved(true);
+    setShowToast(true);
+    setTimeout(() => { setShowToast(false); router.back(); }, 2200);
+  };
 
-  
+  // ── verify status UI ──────────────────────────────────────────────────
+  const renderVerifyBanner = () => {
+    if (verifyStatus === 'idle' || searchValue.length < 3) return null;
 
+    const configs = {
+      searching: { bg: '#f1f5f9', icon: null,           color: C.outline,  text: 'Searching ChatVPN...' },
+      found:     { bg: C.successBg, icon: 'check-circle', color: C.success, text: `${foundUser?.fullName} is on ChatVPN ✓` },
+      not_found: { bg: C.errorBg,   icon: 'cancel',       color: C.error,   text: mode === 'phone' ? 'This number is not on ChatVPN' : 'No user found with this ' + mode },
+      error:     { bg: C.warningBg, icon: 'warning',      color: C.warning, text: 'Search failed. Check connection.' },
+    };
+
+    const cfg = configs[verifyStatus];
+    if (!cfg) return null;
+
+    return (
+      <View style={[styles.verifyBanner, { backgroundColor: cfg.bg }]}>
+        {verifyStatus === 'searching'
+          ? <ActivityIndicator size="small" color={C.outline} />
+          : <MaterialIcons name={cfg.icon as any} size={18} color={cfg.color} />
+        }
+        <Text style={[styles.verifyBannerText, { color: cfg.color }]}>{cfg.text}</Text>
+      </View>
+    );
+  };
+
+  // ── render ────────────────────────────────────────────────────────────
   return (
     <SafeAreaView style={styles.container}>
-      <StatusBar barStyle="dark-content" backgroundColor={COLORS.background} />
+      <StatusBar barStyle="dark-content" backgroundColor={C.bg} />
 
-      {/* Header */}
-      <View style={styles.header}>
-        <View style={styles.headerLeft}>
-          <TouchableOpacity style={styles.iconButton} onPress={goBack}>
-            <MaterialIcons name="arrow-back" size={24} color="#005f6e" />
-          </TouchableOpacity>
-          <Text style={styles.headerTitle}>Create New Contact</Text>
-        </View>
-      </View>
+     
 
-      <ScrollView
-        contentContainerStyle={styles.scrollContent}
-        showsVerticalScrollIndicator={false}
+      <KeyboardAvoidingView
+        style={{ flex: 1 }}
+        behavior={Platform.OS === 'ios' ? 'padding' : undefined}
       >
-        {/* Identity Branding */}
-        <View style={styles.glassCard}>
-          <View style={styles.avatarPlaceholderContainer}>
-            {avatarUri ? (
-              <Image source={{ uri: avatarUri }} style={styles.avatarPreview} />
-            ) : foundUser?.photoURL ? (
-              <Image source={{ uri: foundUser.photoURL }} style={styles.avatarPreview} />
-            ) : (
-              <MaterialIcons name="person-add" size={48} color="#005f6e" />
-            )}
-          </View>
-          <Text style={styles.brandTitle}>Secure Identity</Text>
-          <Text style={styles.brandSubtitle}>
-            End-to-end encrypted contacts within the tunnel.
-          </Text>
-          {foundUser && (
-            <View style={styles.foundUserBadge}>
-              <MaterialIcons name="check-circle" size={16} color={COLORS.success} />
-              <Text style={styles.foundUserText}>User found: {foundUser.fullName}</Text>
-            </View>
-          )}
-        </View>
+        <ScrollView
+          contentContainerStyle={styles.scrollContent}
+          showsVerticalScrollIndicator={false}
+          keyboardShouldPersistTaps="handled"
+        >
 
-        {/* Form Fields */}
-        <View style={styles.formContainer}>
-          {/* Contact Name */}
-          <View style={styles.fieldGroup}>
-            <Text style={styles.label}>Contact Name</Text>
-            <View style={[styles.inputWrapper, focusedField === 'name' && styles.inputWrapperFocused]}>
-              <MaterialIcons name="person" size={20} color="#6e797c" />
+          {/* ── Avatar ── */}
+          <TouchableOpacity onPress={handlePickAvatar} activeOpacity={0.8} style={styles.avatarWrap}>
+            {avatarUri || foundUser?.photoURL ? (
+              <Image source={{ uri: avatarUri || foundUser?.photoURL }} style={styles.avatar} />
+            ) : (
+              <View style={[styles.avatar, styles.avatarPlaceholder]}>
+                <MaterialIcons name="person" size={44} color={C.outline} />
+              </View>
+            )}
+            <View style={styles.cameraBadge}>
+              <MaterialIcons name="photo-camera" size={15} color="#fff" />
+            </View>
+          </TouchableOpacity>
+          <Text style={styles.avatarHint}>Tap to add photo</Text>
+
+          {/* ── Search Mode Tabs ── */}
+          <View style={styles.modeTabRow}>
+            {MODES.map(m => (
+              <TouchableOpacity
+                key={m.key}
+                style={[styles.modeTab, mode === m.key && styles.modeTabActive]}
+                onPress={() => setMode(m.key)}
+                activeOpacity={0.8}
+              >
+                <MaterialIcons
+                  name={m.icon as any}
+                  size={16}
+                  color={mode === m.key ? '#fff' : C.outline}
+                />
+                <Text style={[styles.modeTabText, mode === m.key && styles.modeTabTextActive]}>
+                  {m.label}
+                </Text>
+              </TouchableOpacity>
+            ))}
+          </View>
+
+          {/* ── Search Field ── */}
+          <View style={styles.section}>
+            <Text style={styles.sectionLabel}>
+              {mode === 'phone'
+                ? 'Phone Number'
+                : mode === 'username'
+                ? 'Username'
+                : 'Email Address'}
+            </Text>
+
+            <View style={[
+              styles.inputRow,
+              focusedField === 'search' && styles.inputRowFocused,
+              verifyStatus === 'found'     && styles.inputRowSuccess,
+              verifyStatus === 'not_found' && styles.inputRowError,
+            ]}>
+              <MaterialIcons
+                name={MODES.find(m => m.key === mode)!.icon as any}
+                size={20}
+                color={
+                  verifyStatus === 'found'     ? C.success :
+                  verifyStatus === 'not_found' ? C.error   : C.outline
+                }
+              />
               <TextInput
                 style={styles.input}
-                placeholder="John Doe"
-                placeholderTextColor={COLORS.outline}
+                placeholder={MODES.find(m => m.key === mode)!.placeholder}
+                placeholderTextColor={C.outline}
+                value={searchValue}
+                onChangeText={setSearchValue}
+                onFocus={() => setFocusedField('search')}
+                onBlur={() => setFocusedField(null)}
+                keyboardType={mode === 'phone' ? 'phone-pad' : mode === 'email' ? 'email-address' : 'default'}
+                autoCapitalize="none"
+                autoCorrect={false}
+              />
+              {/* clear button */}
+              {searchValue.length > 0 && (
+                <TouchableOpacity
+                  onPress={() => { setSearchValue(''); setFoundUser(null); setVerifyStatus('idle'); }}
+                  hitSlop={10}
+                >
+                  <MaterialIcons name="close" size={18} color={C.outline} />
+                </TouchableOpacity>
+              )}
+            </View>
+
+            {/* Verify Banner */}
+            {renderVerifyBanner()}
+
+            {/* Found User Card */}
+            {verifyStatus === 'found' && foundUser && (
+              <Animated.View style={[
+                styles.foundCard,
+                {
+                  opacity: cardAnim,
+                  transform: [{ translateY: cardAnim.interpolate({ inputRange: [0,1], outputRange: [10,0] }) }]
+                }
+              ]}>
+                <View style={styles.foundAvatarWrap}>
+                  {foundUser.photoURL
+                    ? <Image source={{ uri: foundUser.photoURL }} style={styles.foundAvatar} />
+                    : (
+                      <View style={[styles.foundAvatar, { backgroundColor: '#e2e8f0', alignItems: 'center', justifyContent: 'center' }]}>
+                        <Text style={{ fontSize: 20, fontWeight: '700', color: C.primaryContainer }}>
+                          {foundUser.fullName?.[0]?.toUpperCase() || '?'}
+                        </Text>
+                      </View>
+                    )
+                  }
+                  <View style={[
+                    styles.onlineDot,
+                    { backgroundColor: foundUser.status === 'online' ? C.success : C.outline }
+                  ]} />
+                </View>
+                <View style={{ flex: 1 }}>
+                  <Text style={styles.foundName}>{foundUser.fullName}</Text>
+                  <Text style={styles.foundSub}>
+                    {foundUser.username ? `@${foundUser.username}` : foundUser.email}
+                  </Text>
+                </View>
+                <View style={styles.verifiedBadge}>
+                  <MaterialIcons name="verified" size={16} color={C.primaryContainer} />
+                  <Text style={styles.verifiedText}>On ChatVPN</Text>
+                </View>
+              </Animated.View>
+            )}
+          </View>
+
+          {/* ── Contact Name ── */}
+          <View style={styles.section}>
+            <Text style={styles.sectionLabel}>Contact Name</Text>
+            <View style={[styles.inputRow, focusedField === 'name' && styles.inputRowFocused]}>
+              <MaterialIcons name="person-outline" size={20} color={C.outline} />
+              <TextInput
+                style={styles.input}
+                placeholder="How you want to save this contact"
+                placeholderTextColor={C.outline}
                 value={name}
                 onChangeText={setName}
                 onFocus={() => setFocusedField('name')}
@@ -380,116 +472,69 @@ export default function CreateContactScreen() {
             </View>
           </View>
 
-          {/* Username or Phone */}
-          <View style={styles.fieldGroup}>
-            <Text style={styles.label}>Username or Email</Text>
-            <View style={[styles.inputWrapper, focusedField === 'id' && styles.inputWrapperFocused]}>
-              <MaterialIcons name="alternate-email" size={20} color="#6e797c" />
+          {/* ── Note ── */}
+          <View style={styles.section}>
+            <Text style={styles.sectionLabel}>Note (Optional)</Text>
+            <View style={[styles.inputRow, styles.inputRowMulti, focusedField === 'note' && styles.inputRowFocused]}>
+              <MaterialIcons name="notes" size={20} color={C.outline} style={{ marginTop: 2 }} />
               <TextInput
-                style={styles.input}
-                placeholder="@secure_handle or email@example.com"
-                placeholderTextColor={COLORS.outline}
-                value={contactId}
-                onChangeText={setContactId}
-                onFocus={() => setFocusedField('id')}
-                onBlur={() => setFocusedField(null)}
-                autoCapitalize="none"
-                autoCorrect={false}
-              />
-              {searchingUser && (
-                <ActivityIndicator size="small" color={COLORS.primary} />
-              )}
-            </View>
-          </View>
-
-          {/* Encrypted Note */}
-          <View style={styles.fieldGroup}>
-            <Text style={styles.label}>Encrypted Note</Text>
-            <View style={[styles.inputWrapper, styles.textAreaWrapper, focusedField === 'note' && styles.inputWrapperFocused]}>
-              <MaterialIcons name="notes" size={20} color="#6e797c" />
-              <TextInput
-                style={[styles.input, styles.textArea]}
-                placeholder="Mention why you added this person..."
-                placeholderTextColor={COLORS.outline}
+                style={[styles.input, { height: 80, textAlignVertical: 'top' }]}
+                placeholder="Why you added this person..."
+                placeholderTextColor={C.outline}
                 value={note}
                 onChangeText={setNote}
                 onFocus={() => setFocusedField('note')}
                 onBlur={() => setFocusedField(null)}
-                multiline={true}
-                numberOfLines={4}
-                textAlignVertical="top"
+                multiline
+                numberOfLines={3}
               />
             </View>
           </View>
 
-          {/* Info Box */}
+          {/* ── Info box ── */}
           <View style={styles.infoBox}>
-            <MaterialIcons name="shield" size={24} color="#005f6e" />
-            <View style={styles.infoBoxContent}>
-              <Text style={styles.infoBoxTitle}>Zero-Knowledge Storage</Text>
-              <Text style={styles.infoBoxText}>
-                This contact will be encrypted using your local vault key. ChatVPN employees or third parties cannot view who you are communicating with.
-              </Text>
-            </View>
-          </View>
-
-          {/* Avatar Upload */}
-          <View style={styles.avatarRow}>
-            <TouchableOpacity onPress={handlePickAvatar}>
-              {avatarUri || foundUser?.photoURL ? (
-                <Image
-                  source={{ uri: avatarUri || foundUser?.photoURL }}
-                  style={styles.avatarImage}
-                />
-              ) : (
-                <View style={[styles.avatarImage, styles.avatarPlaceholder]}>
-                  <MaterialIcons name="person" size={32} color={COLORS.outline} />
-                </View>
-              )}
-            </TouchableOpacity>
-            <View style={styles.avatarActions}>
-              <TouchableOpacity style={styles.uploadButton} onPress={handlePickAvatar}>
-                <Text style={styles.uploadButtonText}>Upload Avatar (Optional)</Text>
-              </TouchableOpacity>
-              <Text style={styles.uploadSpecs}>Max 2MB. JPG or PNG only.</Text>
-            </View>
-          </View>
-
-          {/* Submit Button */}
-          <View style={styles.actionContainer}>
-            <TouchableOpacity
-              activeOpacity={0.8}
-              onPress={handleSaveContact}
-              disabled={isSaving || isSaved}
-              style={[
-                styles.submitButton,
-                isSaved ? styles.submitButtonSaved : isSaving ? styles.submitButtonSaving : null,
-              ]}
-            >
-              {isSaving ? (
-                <>
-                  <ActivityIndicator color="#fff" size="small" />
-                  <Text style={styles.submitButtonText}>Saving...</Text>
-                </>
-              ) : isSaved ? (
-                <Text style={styles.submitButtonText}>✓ Saved</Text>
-              ) : (
-                <Text style={styles.submitButtonText}>➕ Add to Contacts</Text>
-              )}
-            </TouchableOpacity>
-            <Text style={styles.disclaimerText}>
-              Pressing add will broadcast an encrypted handshake request.
+            <MaterialIcons name="info-outline" size={16} color={C.primaryContainer} />
+            <Text style={styles.infoText}>
+              {mode === 'phone'
+                ? 'We check if this number is registered on ChatVPN — just like WhatsApp.'
+                : mode === 'username'
+                ? 'Enter their @username to find and verify their ChatVPN account.'
+                : 'Enter their email address to find their ChatVPN account.'}
             </Text>
           </View>
-        </View>
-      </ScrollView>
+
+          {/* ── Save Button ── */}
+          <TouchableOpacity
+            style={[
+              styles.saveBtn,
+              isSaved   && styles.saveBtnDone,
+              isSaving  && styles.saveBtnLoading,
+              (!name.trim() || (searchValue.trim() && verifyStatus === 'not_found')) && styles.saveBtnDisabled,
+            ]}
+            onPress={handleSaveContact}
+            disabled={isSaving || isSaved}
+            activeOpacity={0.85}
+          >
+            {isSaving ? (
+              <><ActivityIndicator color="#fff" size="small" /><Text style={styles.saveBtnText}>Saving...</Text></>
+            ) : isSaved ? (
+              <Text style={styles.saveBtnText}>✓ Contact Saved</Text>
+            ) : (
+              <Text style={styles.saveBtnText}>
+                {verifyStatus === 'found' ? '➕ Add Verified Contact' : '➕ Add Contact'}
+              </Text>
+            )}
+          </TouchableOpacity>
+
+        </ScrollView>
+      </KeyboardAvoidingView>
 
       {/* Toast */}
       {showToast && (
-        <View style={styles.toastContainer}>
-          <View style={styles.toastContent}>
-            <MaterialIcons name="check-circle" size={24} color="white" />
-            <Text style={styles.toastText}>Contact encrypted and saved to vault.</Text>
+        <View style={styles.toastWrap}>
+          <View style={styles.toast}>
+            <MaterialIcons name="check-circle" size={22} color="#fff" />
+            <Text style={styles.toastText}>Contact saved to your vault ✓</Text>
           </View>
         </View>
       )}
@@ -497,145 +542,125 @@ export default function CreateContactScreen() {
   );
 }
 
+// ─── styles ───────────────────────────────────────────────────────────────────
 const styles = StyleSheet.create({
-  container: { flex: 1, backgroundColor: COLORS.background },
-  header: {
-    height: 64,
-    backgroundColor: 'rgba(248, 249, 255, 0.8)',
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'space-between',
-    paddingHorizontal: 16,
-    borderBottomWidth: 1,
-    borderBottomColor: COLORS.outlineVariant,
-  },
-  headerLeft: { flexDirection: 'row', alignItems: 'center', flex: 1 },
-  iconButton: { padding: 8, borderRadius: 9999 },
-  headerTitle: { fontSize: 18, lineHeight: 24, fontWeight: '600', color: COLORS.primary, marginLeft: 16 },
+  container: { flex: 1, backgroundColor: C.bg },
 
-  scrollContent: { paddingHorizontal: 16, paddingTop: 40, paddingBottom: 120, alignItems: 'center' },
 
-  glassCard: {
-    width: '100%',
-    maxWidth: 568,
-    aspectRatio: 16 / 9,
-    backgroundColor: 'rgba(255, 255, 255, 0.8)',
-    borderRadius: 24,
-    borderWidth: 1,
-    borderColor: COLORS.outlineVariant,
-    alignItems: 'center',
-    justifyContent: 'center',
-    padding: 16,
-    marginBottom: 48,
-    shadowColor: '#0b1c30',
-    shadowOffset: { width: 0, height: 4 },
-    shadowOpacity: 0.06,
-    shadowRadius: 12,
-    elevation: 4,
-  },
-  avatarPlaceholderContainer: {
-    width: 80,
-    height: 80,
-    borderRadius: 40,
-    backgroundColor: '#ffffff',
-    alignItems: 'center',
-    justifyContent: 'center',
-    borderWidth: 1,
-    borderColor: '#e2e8f0',
-    marginBottom: 16,
-    overflow: 'hidden',
-  },
-  avatarPreview: { width: 80, height: 80, borderRadius: 40 },
-  brandTitle: { fontSize: 24, lineHeight: 32, fontWeight: '700', color: COLORS.primary, marginBottom: 4 },
-  brandSubtitle: { fontSize: 14, lineHeight: 20, color: COLORS.onSurfaceVariant, textAlign: 'center', paddingHorizontal: 24 },
-  foundUserBadge: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 6,
-    marginTop: 12,
-    backgroundColor: 'rgba(34,197,94,0.1)',
-    paddingHorizontal: 12,
-    paddingVertical: 6,
-    borderRadius: 20,
-  },
-  foundUserText: { fontSize: 13, fontWeight: '600', color: COLORS.success },
+  scrollContent: { padding: 20, paddingBottom: 120 },
 
-  formContainer: { width: '100%', maxWidth: 568 },
-  fieldGroup: { marginBottom: 24 },
-  label: { fontSize: 12, lineHeight: 16, fontWeight: '600', color: COLORS.outline, textTransform: 'uppercase', letterSpacing: 1, marginLeft: 4, marginBottom: 8 },
-  inputWrapper: {
-    width: '100%',
-    height: 56,
-    backgroundColor: COLORS.surface,
-    borderWidth: 1,
-    borderColor: 'rgba(110, 121, 124, 0.3)',
-    borderRadius: 12,
-    flexDirection: 'row',
-    alignItems: 'center',
-    paddingHorizontal: 16,
-    gap: 10,
+  // avatar
+  avatarWrap: {
+    alignSelf: 'center', width: 100, height: 100,
+    marginBottom: 8, marginTop: 38,
   },
-  inputWrapperFocused: { borderColor: COLORS.primaryContainer, borderWidth: 1.5 },
-  input: { flex: 1, height: '100%', fontSize: 16, color: COLORS.onSurface },
-  textAreaWrapper: { height: 120, alignItems: 'flex-start', paddingTop: 14 },
-  textArea: { height: '100%', paddingTop: 0, textAlignVertical: 'top' },
+  avatar:            { width: 96, height: 96, borderRadius: 48 },
+  avatarPlaceholder: { backgroundColor: '#e2e8f0', alignItems: 'center', justifyContent: 'center' },
+  cameraBadge: {
+    position: 'absolute', bottom: 0, right: 0,
+    width: 30, height: 30, borderRadius: 15,
+    backgroundColor: C.primaryContainer,
+    alignItems: 'center', justifyContent: 'center',
+    borderWidth: 2, borderColor: C.bg,
+  },
+  avatarHint: { textAlign: 'center', fontSize: 12, color: C.outline, marginBottom: 24 },
 
+  // mode tabs
+  modeTabRow: {
+    flexDirection: 'row', gap: 8,
+    marginBottom: 24,
+  },
+  modeTab: {
+    flex: 1, flexDirection: 'row', alignItems: 'center', justifyContent: 'center',
+    gap: 6, paddingVertical: 10, borderRadius: 12,
+    backgroundColor: C.surface,
+    borderWidth: 1, borderColor: C.border,
+  },
+  modeTabActive:     { backgroundColor: C.primaryContainer, borderColor: C.primaryContainer },
+  modeTabText:       { fontSize: 13, fontWeight: '600', color: C.outline },
+  modeTabTextActive: { color: '#fff' },
+
+  // sections
+  section:      { marginBottom: 20 },
+  sectionLabel: {
+    fontSize: 11, fontWeight: '700', letterSpacing: 1,
+    color: C.outline, textTransform: 'uppercase',
+    marginBottom: 8, marginLeft: 4,
+  },
+
+  // input
+  inputRow: {
+    flexDirection: 'row', alignItems: 'center',
+    backgroundColor: C.surface,
+    borderWidth: 1.5, borderColor: C.border,
+    borderRadius: 14, paddingHorizontal: 14,
+    height: 54, gap: 10,
+  },
+  inputRowMulti:   { height: 100, alignItems: 'flex-start', paddingTop: 14 },
+  inputRowFocused: { borderColor: C.primaryContainer },
+  inputRowSuccess: { borderColor: C.success, backgroundColor: C.successBg },
+  inputRowError:   { borderColor: C.error,   backgroundColor: C.errorBg   },
+  input:           { flex: 1, fontSize: 15, color: C.onSurface },
+
+  // verify banner
+  verifyBanner: {
+    flexDirection: 'row', alignItems: 'center', gap: 8,
+    borderRadius: 10, padding: 10, marginTop: 8,
+  },
+  verifyBannerText: { fontSize: 13, fontWeight: '600', flex: 1 },
+
+  // found user card
+  foundCard: {
+    flexDirection: 'row', alignItems: 'center', gap: 12,
+    backgroundColor: C.surface,
+    borderRadius: 14, padding: 14, marginTop: 10,
+    borderWidth: 1.5, borderColor: C.success,
+    shadowColor: C.success,
+    shadowOffset: { width: 0, height: 2 },
+    shadowOpacity: 0.12, shadowRadius: 8, elevation: 2,
+  },
+  foundAvatarWrap: { position: 'relative' },
+  foundAvatar:     { width: 48, height: 48, borderRadius: 24 },
+  onlineDot: {
+    position: 'absolute', bottom: 0, right: 0,
+    width: 12, height: 12, borderRadius: 6,
+    borderWidth: 2, borderColor: C.surface,
+  },
+  foundName:    { fontSize: 15, fontWeight: '700', color: C.onSurface },
+  foundSub:     { fontSize: 12, color: C.outline, marginTop: 2 },
+  verifiedBadge:{ flexDirection: 'row', alignItems: 'center', gap: 4 },
+  verifiedText: { fontSize: 11, fontWeight: '700', color: C.primaryContainer },
+
+  // info box
   infoBox: {
-    padding: 24,
-    borderRadius: 16,
-    backgroundColor: COLORS.surfaceContainerLow,
-    borderWidth: 1,
-    borderColor: 'rgba(110, 121, 124, 0.15)',
-    flexDirection: 'row',
-    alignItems: 'flex-start',
-    marginBottom: 32,
+    flexDirection: 'row', gap: 8, alignItems: 'flex-start',
+    backgroundColor: '#e6f4f4', borderRadius: 12, padding: 12, marginBottom: 24,
   },
-  infoBoxContent: { flex: 1, marginLeft: 16 },
-  infoBoxTitle: { fontSize: 18, lineHeight: 24, fontWeight: '600', color: COLORS.onSurface, marginBottom: 4 },
-  infoBoxText: { fontSize: 14, lineHeight: 20, color: COLORS.onSurfaceVariant },
+  infoText: { flex: 1, fontSize: 12, color: C.primaryContainer, lineHeight: 18 },
 
-  avatarRow: { flexDirection: 'row', alignItems: 'center', padding: 8, marginBottom: 48 },
-  avatarImage: { width: 80, height: 80, borderRadius: 40, backgroundColor: '#f1f5f9' },
-  avatarPlaceholder: { alignItems: 'center', justifyContent: 'center', borderWidth: 2, borderColor: '#ffffff' },
-  avatarActions: { flex: 1, marginLeft: 24 },
-  uploadButton: { backgroundColor: COLORS.surfaceContainerLow, paddingHorizontal: 16, paddingVertical: 8, borderRadius: 8, alignSelf: 'flex-start' },
-  uploadButtonText: { fontSize: 12, lineHeight: 16, fontWeight: '600', color: COLORS.primary },
-  uploadSpecs: { fontSize: 11, color: COLORS.outline, fontStyle: 'italic', marginTop: 8 },
-
-  actionContainer: { width: '100%' },
-  submitButton: {
-    width: '100%',
-    height: 64,
-    backgroundColor: '#007A8C',
-    borderRadius: 16,
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'center',
-    gap: 8,
-    shadowColor: '#005f6e',
+  // save button
+  saveBtn: {
+    height: 58, borderRadius: 16,
+    backgroundColor: C.primaryContainer,
+    flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 8,
+    shadowColor: C.primary,
     shadowOffset: { width: 0, height: 4 },
-    shadowOpacity: 0.15,
-    shadowRadius: 8,
-    elevation: 3,
+    shadowOpacity: 0.2, shadowRadius: 10, elevation: 4,
   },
-  submitButtonSaving: { opacity: 0.8 },
-  submitButtonSaved: { backgroundColor: COLORS.tertiaryContainer },
-  submitButtonText: { color: '#ffffff', fontSize: 18, fontWeight: '600', marginLeft: 8 },
-  disclaimerText: { fontSize: 14, lineHeight: 20, color: COLORS.outline, textAlign: 'center', marginTop: 24 },
+  saveBtnLoading:  { opacity: 0.8 },
+  saveBtnDone:     { backgroundColor: C.tertiaryContainer },
+  saveBtnDisabled: { opacity: 0.5 },
+  saveBtnText:     { color: '#fff', fontSize: 17, fontWeight: '700' },
 
-  toastContainer: { position: 'absolute', bottom: 40, left: 0, right: 0, alignItems: 'center', zIndex: 100 },
-  toastContent: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    backgroundColor: COLORS.inverseSurface,
-    paddingHorizontal: 24,
-    paddingVertical: 16,
+  // toast
+  toastWrap: { position: 'absolute', bottom: 36, left: 0, right: 0, alignItems: 'center', zIndex: 99 },
+  toast: {
+    flexDirection: 'row', alignItems: 'center', gap: 10,
+    backgroundColor: C.inverseSurface,
+    paddingHorizontal: 24, paddingVertical: 14,
     borderRadius: 9999,
-    shadowColor: '#000',
-    shadowOffset: { width: 0, height: 12 },
-    shadowOpacity: 0.3,
-    shadowRadius: 24,
-    elevation: 8,
+    shadowColor: '#000', shadowOffset: { width: 0, height: 8 },
+    shadowOpacity: 0.25, shadowRadius: 16, elevation: 8,
   },
-  toastText: { color: COLORS.inverseOnSurface, fontSize: 12, fontWeight: '600', marginLeft: 12 },
+  toastText: { color: C.inverseOnSurface, fontSize: 13, fontWeight: '600' },
 });

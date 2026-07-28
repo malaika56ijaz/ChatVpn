@@ -276,7 +276,9 @@ export default function CreateGroupScreen() {
       // Upload group avatar
       const groupPhotoURL = await uploadGroupAvatar();
 
-      // Create group chat
+      // Create group chat — this doc is the source of truth for who's in
+      // the group, and Firestore rules can check membership against it for
+      // the per-user subcollection writes below.
       const unreadCount: Record<string, number> = {};
       allParticipants.forEach((uid) => {
         unreadCount[uid] = 0;
@@ -318,51 +320,67 @@ export default function CreateGroupScreen() {
           }
       });
 
-      await updateDoc(newGroup,{
-            id:newGroup.id
-        });
+      await updateDoc(newGroup, { id: newGroup.id });
 
-
-        for(const uid of allParticipants){
-
-    await setDoc(
-        doc(db,"users",uid,"groups",newGroup.id),
-        {
-            groupId:newGroup.id,
-            groupName:groupName.trim(),
+      // ── Fan out per-user subcollection writes ──────────────────────────
+      // Writing into another participant's `users/{uid}/groups` and
+      // `users/{uid}/userChats` subcollections needs a Firestore rule that
+      // allows it (see firestore.rules — the rule checks that the writer
+      // is listed in `chats/{groupId}.participants`, which is now true for
+      // everyone since the chat doc above was just created).
+      //
+      // We still guard each individual write in its own try/catch and run
+      // them all (via allSettled) instead of a plain for-loop, so that:
+      //   1. One participant's write failing doesn't stop the others.
+      //   2. YOUR OWN entries always get written even if a rule/permission
+      //      issue blocks writes for other members — this is what fixes
+      //      "the group doesn't show up" for the group's creator.
+      const groupDocResults = await Promise.allSettled(
+        allParticipants.map((uid) =>
+          setDoc(doc(db, 'users', uid, 'groups', newGroup.id), {
+            groupId: newGroup.id,
+            groupName: groupName.trim(),
             groupPhotoURL,
-            joinedAt:serverTimestamp(),
-            role: uid===user.uid ? "admin":"member"
-        }
-    );
+            joinedAt: serverTimestamp(),
+            role: uid === user.uid ? 'admin' : 'member',
+          })
+        )
+      );
 
-}
+      const userChatsResults = await Promise.allSettled(
+        allParticipants.map((uid) =>
+          setDoc(doc(db, 'users', uid, 'userChats', newGroup.id), {
+            chatId: newGroup.id,
+            isGroup: true,
+            groupName: groupName.trim(),
+            groupPhotoURL,
+            lastMessage: '',
+            lastMessageTime: serverTimestamp(),
+            unreadCount: 0,
+          })
+        )
+      );
 
-      for(const uid of allParticipants){
-
-          await setDoc(
-              doc(db,"users",uid,"userChats",newGroup.id),
-              {
-                  chatId:newGroup.id,
-                  isGroup:true,
-                  groupName:groupName.trim(),
-                  groupPhotoURL,
-                  lastMessage:"",
-                  lastMessageTime:serverTimestamp(),
-                  unreadCount:0
-              }
+      // Log (but don't alert on) any individual fan-out failures — useful
+      // while confirming the Firestore rules are deployed correctly.
+      [...groupDocResults, ...userChatsResults].forEach((result, i) => {
+        if (result.status === 'rejected') {
+          console.warn(
+            '[CreateGroup] per-user subcollection write failed for participant',
+            allParticipants[i % allParticipants.length],
+            result.reason?.message || result.reason
           );
-
-      }
+        }
+      });
 
       await addDoc(
-    collection(db,"chats",newGroup.id,"activities"),
-    {
-        type:"group_created",
-        performedBy:user.uid,
-        createdAt:serverTimestamp()
-    }
-);
+        collection(db, 'chats', newGroup.id, 'activities'),
+        {
+          type: 'group_created',
+          performedBy: user.uid,
+          createdAt: serverTimestamp(),
+        }
+      );
 
       // Add system message
       await addDoc(collection(db, 'chats', newGroup.id, 'messages'), {
@@ -391,16 +409,6 @@ export default function CreateGroupScreen() {
   return (
     <SafeAreaView style={styles.container}>
       <StatusBar barStyle="dark-content" backgroundColor={COLORS.background} />
-
-      {/* Header */}
-      <View style={styles.header}>
-        <View style={styles.headerLeft}>
-          <TouchableOpacity style={styles.iconButton} onPress={goBack}>
-            <MaterialIcons name="arrow-back" size={24} color={COLORS.primary} />
-          </TouchableOpacity>
-          <Text style={styles.headerTitle}>Create New Group</Text>
-        </View>
-      </View>
 
       {loading ? (
         <View style={styles.loadingWrap}>
@@ -542,25 +550,11 @@ export default function CreateGroupScreen() {
 
 const styles = StyleSheet.create({
   container: { flex: 1, backgroundColor: COLORS.background },
-  header: {
-    height: 64,
-    backgroundColor: 'rgba(248, 249, 255, 0.8)',
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'space-between',
-    paddingHorizontal: 16,
-    borderBottomWidth: 1,
-    borderBottomColor: COLORS.outlineVariant,
-  },
-  headerLeft: { flexDirection: 'row', alignItems: 'center', flex: 1 },
-  iconButton: { padding: 8, borderRadius: 9999 },
-  headerTitle: { fontSize: 18, lineHeight: 24, fontWeight: '600', color: COLORS.primary, marginLeft: 16 },
-
   loadingWrap: { flex: 1, alignItems: 'center', justifyContent: 'center' },
 
   scrollContent: { paddingHorizontal: 16, paddingTop: 16, paddingBottom: 140, alignItems: 'center' },
 
-  identitySection: { width: '100%', maxWidth: 672, alignItems: 'center', marginBottom: 32 },
+  identitySection: { width: '100%', maxWidth: 672, alignItems: 'center', marginBottom: 40,marginTop:30, },
   avatarPickerContainer: { width: 96, height: 96, borderRadius: 48, marginBottom: 24, position: 'relative' },
   avatarImage: { width: 96, height: 96, borderRadius: 48 },
   avatarImageBackground: {

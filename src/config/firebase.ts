@@ -63,6 +63,7 @@ import AsyncStorage from "@react-native-async-storage/async-storage";
 import {
   initializeAuth,
   getAuth,
+  // @ts-ignore
   getReactNativePersistence,
 } from "firebase/auth";
 

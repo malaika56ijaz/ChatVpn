@@ -27,6 +27,15 @@ export const AuthProvider = ({ children }: { children: React.ReactNode }) => {
       console.log('[AuthContext] Auth state changed:', u?.uid ?? 'null');
       setUser(u);
       setLoading(false);
+
+      if (u?.uid) {
+        // Register for Expo Push Notifications asynchronously
+        import('../service/pushNotificationService')
+          .then(({ registerForPushNotificationsAsync }) => {
+            registerForPushNotificationsAsync(u.uid);
+          })
+          .catch((err) => console.error('[AuthContext] Failed to register push token:', err));
+      }
     });
     return unsubscribe;
   }, []);

@@ -48,7 +48,10 @@ export default function HelpSupportScreen() {
   };
 
   const handleReportIssue = () => {
-    router.push('/screens/reportIssue');
+    Alert.alert('Report an Issue', 'Send bug report to support@chatvpn.com?', [
+      { text: 'Cancel', style: 'cancel' },
+      { text: 'Send Email', onPress: () => Linking.openURL('mailto:support@chatvpn.com?subject=Bug Report') },
+    ]);
   };
 
   const openTerms = () => Linking.openURL('https://chatvpn.com/terms');

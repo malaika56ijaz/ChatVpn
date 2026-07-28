@@ -12,7 +12,7 @@ function useTimer(initial = 767) {
 }
 
 // ── icons ──────────────────────────────────────────────────────────────────
-const IconVideo = ({ off }) => (
+const IconVideo = ({ off }: { off?: boolean }) => (
   <svg width="24" height="24" viewBox="0 0 24 24" fill="none"
     stroke="#fff" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
     {off ? (
@@ -30,7 +30,7 @@ const IconVideo = ({ off }) => (
   </svg>
 );
 
-const IconMic = ({ off }) => (
+const IconMic = ({ off }: { off?: boolean }) => (
   <svg width="24" height="24" viewBox="0 0 24 24" fill="none"
     stroke="#fff" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
     {off ? (

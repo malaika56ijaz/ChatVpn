@@ -750,7 +750,7 @@ const styles = StyleSheet.create({
   searchWrap: {
     flexDirection: 'row', alignItems: 'center',
     backgroundColor: colors.searchBg, borderRadius: 24,
-    paddingHorizontal: 16, height: 48, gap: 10, marginTop: 36, marginBottom: 30,
+    paddingHorizontal: 16, height: 48, gap: 10, marginTop: 36, marginBottom: 20,
   },
   searchInput: { flex: 1, fontSize: 15, color: colors.onSurface },
 

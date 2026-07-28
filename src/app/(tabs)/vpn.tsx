@@ -230,7 +230,19 @@ export default function ConnectScreen({ navigation }) {
 
 // --- Sub-components ---------------------------------------------------
 
-function StatCard({ icon, label, value, unit, isMono }) {
+function StatCard({
+  icon,
+  label,
+  value,
+  unit,
+  isMono,
+}: {
+  icon: any;
+  label: string;
+  value: string;
+  unit: string;
+  isMono?: boolean;
+}) {
   return (
     <View style={styles.statCard}>
       <Ionicons name={icon} size={18} color={ACCENT_DARK} />
