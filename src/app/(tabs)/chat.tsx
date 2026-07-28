@@ -78,6 +78,7 @@ interface ChatConversation {
   };
   lastMessage: string;
   lastMessageTime: Timestamp | null;
+  createdAt: Timestamp | null;
   unreadCount: number;
   read: boolean;
   archived: boolean;
@@ -135,43 +136,54 @@ export default function ChatsScreen() {
   useEffect(() => {
     if (!user?.uid) return;
 
+    // NOTE: No orderBy here — Firestore orderBy('lastMessageTime') silently
+    // drops docs where lastMessageTime is null (e.g. brand-new empty groups).
+    // We sort client-side instead so every chat/group always appears.
     const chatsQuery = query(
       collection(db, 'chats'),
-      where('participants', 'array-contains', user.uid),
-      orderBy('lastMessageTime', 'desc')
+      where('participants', 'array-contains', user.uid)
     );
 
     const unsubscribe = onSnapshot(
       chatsQuery,
       (snapshot) => {
-        const chats: ChatConversation[] = snapshot.docs.map((docSnap) => {
-          const data = docSnap.data();
-          const isGroup = !!data.isGroup;
-          const otherUid = (data.participants as string[]).find(
-            (uid) => uid !== user.uid
-          );
-          const otherInfo = otherUid ? data.participantInfo?.[otherUid] : null;
+        const chats: ChatConversation[] = snapshot.docs
+          .map((docSnap) => {
+            const data = docSnap.data();
+            const isGroup = !!data.isGroup;
+            const otherUid = (data.participants as string[]).find(
+              (uid) => uid !== user.uid
+            );
+            const otherInfo = otherUid ? data.participantInfo?.[otherUid] : null;
 
-          return {
-            id: docSnap.id,
-            isGroup,
-            groupName: data.groupName,
-            groupPhotoURL: data.groupPhotoURL,
-            otherUser: {
-              uid: otherUid ?? '',
-              fullName: otherInfo?.fullName ?? 'Unknown',
-              photoURL: otherInfo?.photoURL,
-              status: otherInfo?.status ?? 'offline',
-            },
-            lastMessage: data.lastMessage ?? '',
-            lastMessageTime: data.lastMessageTime ?? null,
-            unreadCount: data.unreadCount?.[user.uid] ?? 0,
-            read: data.lastMessageSenderId === user.uid,
-            archived: (data.archivedBy ?? []).includes(user.uid),
-            pinned: (data.pinnedBy ?? []).includes(user.uid),
-            muted: (data.mutedBy ?? []).includes(user.uid),
-          };
-        });
+            return {
+              id: docSnap.id,
+              isGroup,
+              groupName: data.groupName,
+              groupPhotoURL: data.groupPhotoURL,
+              otherUser: {
+                uid: otherUid ?? '',
+                fullName: otherInfo?.fullName ?? 'Unknown',
+                photoURL: otherInfo?.photoURL,
+                status: otherInfo?.status ?? 'offline',
+              },
+              lastMessage: data.lastMessage ?? '',
+              lastMessageTime: data.lastMessageTime ?? null,
+              createdAt: data.createdAt ?? null,
+              unreadCount: data.unreadCount?.[user.uid] ?? 0,
+              read: data.lastMessageSenderId === user.uid,
+              archived: (data.archivedBy ?? []).includes(user.uid),
+              pinned: (data.pinnedBy ?? []).includes(user.uid),
+              muted: (data.mutedBy ?? []).includes(user.uid),
+            };
+          })
+          // Sort newest-first client-side, falling back to createdAt for groups
+          // with no messages yet (lastMessageTime will be null for those).
+          .sort((a, b) => {
+            const ta = a.lastMessageTime?.toMillis() ?? a.createdAt?.toMillis() ?? 0;
+            const tb = b.lastMessageTime?.toMillis() ?? b.createdAt?.toMillis() ?? 0;
+            return tb - ta;
+          });
 
         setConversations(chats);
         setLoadingChats(false);
@@ -271,7 +283,9 @@ export default function ChatsScreen() {
   );
 
   // ── Navigation ───────────────────────────────────────────────────────────
-  const openConversation = (chatId: string) => router.push(`/chat/${chatId}`);
+  // Groups open the dedicated group chat screen; 1:1 chats open the regular one.
+  const openConversation = (chatId: string, isGroup: boolean) =>
+    router.push(isGroup ? `/chat/group/${chatId}` : `/chat/${chatId}`);
   const openNewChat = () => {
     router.push({ pathname: '/chat/newchat' });
   };
@@ -616,7 +630,7 @@ export default function ChatsScreen() {
                     item.pinned && styles.conversationCardPinned,
                   ]}
                   activeOpacity={0.85}
-                  onPress={() => openConversation(item.id)}
+                  onPress={() => openConversation(item.id, item.isGroup)}
                   onLongPress={() =>
                     Alert.alert(item.isGroup ? item.groupName ?? 'Group' : item.otherUser.fullName, undefined, [
                       { text: item.pinned ? 'Unpin' : 'Pin', onPress: () => togglePin(item.id, item.pinned) },

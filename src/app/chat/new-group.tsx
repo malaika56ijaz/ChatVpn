@@ -87,6 +87,45 @@ export default function CreateGroupScreen() {
       limit(50)
     );
 
+    // Fallback: if the user has no entries in `contacts`, load from
+    // `connections` instead. Triggered directly from the snapshot callback
+    // (rather than a separate effect keyed on `loading`) because `loading`
+    // flips to false the instant this callback runs — a dependent effect
+    // would always see loading=false and never fire.
+    const loadConnectionsFallback = async () => {
+      try {
+        const connectionsQuery = query(
+          collection(db, 'users', user.uid, 'connections'),
+          limit(50)
+        );
+        const snap = await getDocs(connectionsQuery);
+
+        const connectionUids = snap.docs.map((d) => d.id);
+        if (connectionUids.length === 0) return;
+
+        const usersData: ContactUser[] = [];
+        for (const uid of connectionUids) {
+          const userDoc = await getDoc(doc(db, 'users', uid));
+          if (userDoc.exists()) {
+            const data = userDoc.data();
+            usersData.push({
+              uid: userDoc.id,
+              fullName: data.fullName ?? 'Unknown',
+              username: data.username,
+              email: data.email,
+              photoURL: data.photoURL,
+              status: data.status ?? 'offline',
+              selected: false,
+            });
+          }
+        }
+
+        if (usersData.length > 0) setContacts(usersData);
+      } catch (error) {
+        console.error('[CreateGroup] connections error:', error);
+      }
+    };
+
     const unsubscribe = onSnapshot(
       contactsQuery,
       (snapshot) => {
@@ -105,6 +144,10 @@ export default function CreateGroupScreen() {
 
         setContacts(contactsData);
         setLoading(false);
+
+        if (contactsData.length === 0) {
+          loadConnectionsFallback();
+        }
       },
       (error) => {
         console.error('[CreateGroup] contacts listener error:', error);
@@ -114,53 +157,6 @@ export default function CreateGroupScreen() {
 
     return () => unsubscribe();
   }, [user?.uid]);
-
-  // ── Fallback: Load from connections if no contacts ──────────────────────
-  useEffect(() => {
-    if (!user?.uid || contacts.length > 0 || !loading) return;
-
-    const loadConnections = async () => {
-      try {
-        const connectionsQuery = query(
-          collection(db, 'users', user.uid, 'connections'),
-          limit(50)
-        );
-        const snap = await getDocs(connectionsQuery);
-
-        const connectionUids = snap.docs.map((d) => d.id);
-        if (connectionUids.length === 0) {
-          setLoading(false);
-          return;
-        }
-
-        // Fetch user details for connections
-        const usersData: ContactUser[] = [];
-        for (const uid of connectionUids) {
-          const userDoc = await getDoc(doc(db, 'users', uid));
-          if (userDoc.exists()) {
-            const data = userDoc.data();
-            usersData.push({
-              uid: userDoc.id,
-              fullName: data.fullName ?? 'Unknown',
-              username: data.username,
-              email: data.email,
-              photoURL: data.photoURL,
-              status: data.status ?? 'offline',
-              selected: false,
-            });
-          }
-        }
-
-        setContacts(usersData);
-      } catch (error) {
-        console.error('[CreateGroup] connections error:', error);
-      } finally {
-        setLoading(false);
-      }
-    };
-
-    loadConnections();
-  }, [user?.uid, contacts.length, loading]);
 
   // ── Toggle contact selection ────────────────────────────────────────────
   const handleToggleContact = (uid: string) => {
@@ -390,12 +386,10 @@ export default function CreateGroupScreen() {
         createdAt: serverTimestamp(),
       });
 
-      Alert.alert('Success', `Group "${groupName.trim()}" created!`, [
-        {
-          text: 'OK',
-          onPress: () => router.push(`/chat/${newGroup.id}`),
-        },
-      ]);
+      // Navigate immediately — don't gate this behind an Alert button tap,
+      // since dismissing the alert (back button / tap outside) previously
+      // meant the user never actually reached the group screen.
+      router.replace(`/chat/group/${newGroup.id}`);
     } catch (error: any) {
       console.error('[CreateGroup] create error:', error);
       Alert.alert('Error', error.message || 'Failed to create group.');
